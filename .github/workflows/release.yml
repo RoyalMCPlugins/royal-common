@@ -2,7 +2,7 @@ name: Release
 
 # Releases only when started manually from GitHub Actions. Besides the tag and the
 # GitHub release, it publishes the jar to the maven branch, which plugins use as a
-# Maven repository: https://raw.githubusercontent.com/joogiebear/royal-common/maven
+# Maven repository: https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven
 on:
   workflow_dispatch:
     inputs:
