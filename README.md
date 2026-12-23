@@ -12,7 +12,7 @@ Add the repository and the dependency. Use a release version (for example `2026.
 <repositories>
     <repository>
         <id>royal-common</id>
-        <url>https://raw.githubusercontent.com/joogiebear/royal-common/maven</url>
+        <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
     </repository>
 </repositories>
 
