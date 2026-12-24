@@ -68,10 +68,10 @@ The full API with examples is in each class's Javadoc. In short:
 
 - `Database`, `DatabaseSettings`: opens the pool from a `storage:` section with the same SQLite and MySQL settings in every plugin. Needs HikariCP and the JDBC driver in the plugin's `libraries:`.
 - `TxRunner`, `Tx`, `Dialect`: one transaction per unit of work, row locks in a stable order, retry on deadlock or busy database.
-- `DbExecutor`, `MainThread`, `MainQueue`: the plugin's single ordered database thread and the hand-back to the main thread. Use `MainQueue` for anything that moves money or items: it loses nothing at shutdown.
+- `DbExecutor`, `MainThread`, `MainQueue`: the plugin's single ordered database thread and the hand-back to the main thread. Use `MainQueue` for anything that moves money or items: results still reach the player during a shutdown, and anything that cannot is logged.
 - `BusyGuard`: one in-flight action per player.
 - `VersionPoller`: notices rows another server changed.
-- `PlayerHandoff`: waits for the previous server's quit save before loading a player. Call `releaseLeftovers()` once at enable.
+- `PlayerHandoff`: waits for the previous server's quit save before loading a player. A crashed server's players free up by themselves; `releaseLeftovers()` at enable makes that quicker.
 - `Lease`: one server at a time runs a network-wide job.
 - `SchemaVersion`: migrations that are safe when servers start together.
 - `ServerId`: the id each server uses in leases and hand-off rows.
@@ -90,6 +90,11 @@ The full API with examples is in each class's Javadoc. In short:
 - `ClickGuard`: ignores cancelled clicks, double-clicks and clicks that follow too fast.
 - `Players.isLive`: whether a player object is still safe to give items to after async work.
 - `Startup.fail`: disables a plugin cleanly when it cannot load its config or database.
+- `StartupLock`: for a plugin that protects something, which stays on and denies everything instead.
+
+`com.mystipixel.royalcommon.items`:
+
+- `UntradeableKeys`: data tags that mark an item as never tradeable, sellable or storable, also inside bundles and shulker boxes.
 
 ## Building
 
