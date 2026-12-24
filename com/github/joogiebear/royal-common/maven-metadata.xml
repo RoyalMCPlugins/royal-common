@@ -3,12 +3,13 @@
   <groupId>com.github.joogiebear</groupId>
   <artifactId>royal-common</artifactId>
   <versioning>
-    <release>2026.52.0-dev.3</release>
+    <release>2026.52.0-dev.4</release>
     <versions>
       <version>2026.52.0-dev.1</version>
       <version>2026.52.0-dev.2</version>
       <version>2026.52.0-dev.3</version>
+      <version>2026.52.0-dev.4</version>
     </versions>
-    <lastUpdated>20261224081859</lastUpdated>
+    <lastUpdated>20261224102330</lastUpdated>
   </versioning>
 </metadata>
