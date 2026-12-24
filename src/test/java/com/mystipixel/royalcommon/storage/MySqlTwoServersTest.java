@@ -340,22 +340,30 @@ class MySqlTwoServersTest {
         String handoffPrefix = prefix + "c";
         tables.add(handoffPrefix + "_player_session");
         UUID alice = UUID.randomUUID();
-        PlayerHandoff serverA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(30));
-        PlayerHandoff serverB = new PlayerHandoff(b, handoffPrefix, "server-b", Duration.ofSeconds(30));
+        PlayerHandoff serverA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(2));
+        PlayerHandoff serverB = new PlayerHandoff(b, handoffPrefix, "server-b", Duration.ofSeconds(2));
         serverA.createTable();
         serverA.markActive(alice);
         // server A dies here without a quit save, restarts with the same id and heartbeats again
 
-        PlayerHandoff restartedA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(30));
-        assertEquals(1, restartedA.heartbeat());
-        assertEquals(PlayerHandoff.Status.TIMED_OUT, serverB.awaitSaved(alice, Duration.ofMillis(400)).status(),
-                "the lockout this fixes");
+        PlayerHandoff restartedA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(2));
+        assertEquals(0, restartedA.heartbeat(), "a restarted server does not keep the crashed run's rows fresh");
+        assertEquals(0, restartedA.releaseLeftovers(), "too fresh to tell from a twin server's live player");
+        assertEquals(PlayerHandoff.Status.TIMED_OUT, serverB.awaitSaved(alice, Duration.ofMillis(300)).status());
 
-        assertEquals(1, restartedA.releaseLeftovers());
+        Thread.sleep(1200);
         restartedA.heartbeat();
+        assertEquals(1, restartedA.releaseLeftovers());
         PlayerHandoff.Result result = serverB.awaitSaved(alice, Duration.ofSeconds(5));
         assertEquals(PlayerHandoff.Status.SAVED, result.status());
         assertTrue(result.ready());
+
+        // without the release call the row frees itself once stale
+        UUID bob = UUID.randomUUID();
+        serverA.markActive(bob);
+        Thread.sleep(2300);
+        restartedA.heartbeat();
+        assertEquals(PlayerHandoff.Status.STALE, serverB.awaitSaved(bob, Duration.ofSeconds(1)).status());
     }
 
     // RC-5: the opener shortens the row lock wait on every connection
