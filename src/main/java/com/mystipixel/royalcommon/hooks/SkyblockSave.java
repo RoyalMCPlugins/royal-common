@@ -74,6 +74,8 @@ public final class SkyblockSave {
      *       no loaded profile.</li>
      *   <li>An older RoyalSkyblock: starts {@code savePlayerNow} and completes with false, because it cannot
      *       say when the write landed.</li>
+     *   <li>RoyalSkyblock installed but disabled (it failed to start, or is shutting down): completes with false.
+     *       The profile it restores later is older than the change.</li>
      *   <li>No RoyalSkyblock: writes the vanilla player file with {@code Player.saveData()} and completes with
      *       true, or false when the player is offline.</li>
      * </ul>
@@ -82,7 +84,7 @@ public final class SkyblockSave {
      */
     public synchronized CompletableFuture<Boolean> saveNowAsync(UUID player) {
         Method sync = method();
-        if (skyblock.plugin() == null) {
+        if (!skyblock.isInstalled()) {
             Player online = Bukkit.getPlayer(player);
             if (online == null) {
                 return CompletableFuture.completedFuture(false);
@@ -114,7 +116,7 @@ public final class SkyblockSave {
     /** Whether {@link #saveNowAsync} can confirm a write: RoyalSkyblock is absent, or new enough to tell. */
     public synchronized boolean canConfirm() {
         method();
-        return skyblock.plugin() == null || saveAsync != null;
+        return !skyblock.isInstalled() || saveAsync != null;
     }
 
     /** Whether the next call will reach RoyalSkyblock. */

@@ -49,6 +49,15 @@ final class OtherPlugin {
         }
     }
 
+    /** Whether the plugin is on the server at all, enabled or not. */
+    synchronized boolean isInstalled() {
+        try {
+            return finder.find(pluginName) != null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
      * The class from the plugin that is enabled right now, or null when the plugin is missing, disabled or
      * has no such class. A different plugin instance (after a reload) is looked up afresh.

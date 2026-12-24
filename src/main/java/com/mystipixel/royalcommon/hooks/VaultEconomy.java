@@ -8,8 +8,9 @@ import org.bukkit.plugin.RegisteredServiceProvider;
 
 /**
  * The server's Vault economy. Vault's current provider is looked up on every call, so an economy that registers
- * after this plugin enabled, or replaces another one later, is used at once; the last one found is kept if
- * Vault briefly has none. Each provider is named in the log once.
+ * after this plugin enabled, or replaces another one later, is used at once. When it is gone nothing is charged
+ * any more, but {@link #deposit} still pays into the last one known, because at shutdown the economy plugin can be
+ * disabled before the plugin that still owes a player money. Each provider is named in the log once.
  *
  * <p>Safe to create without Vault installed: {@link #isReady} is then false. Check it before the other
  * methods; they throw {@link IllegalStateException} when there is no economy. Main thread.
@@ -89,7 +90,14 @@ public final class VaultEconomy {
     }
 
     public boolean deposit(OfflinePlayer player, double amount) {
-        return Vault.deposit(required(), player, amount);
+        Object current = current();
+        if (current == null) {
+            current = lastKnown();
+        }
+        if (current == null) {
+            throw new IllegalStateException("No Vault economy is available; check isReady() first");
+        }
+        return Vault.deposit(current, player, amount);
     }
 
     /**
@@ -142,16 +150,21 @@ public final class VaultEconomy {
     private synchronized Object current() {
         // without Vault its classes cannot be loaded, so nothing below may run
         if (!plugin.getServer().getPluginManager().isPluginEnabled("Vault")) {
-            return economy;
+            return null;
         }
         Object[] found = Vault.lookup(plugin);
-        if (found != null) {
-            economy = found[0];
-            if (economy != announced) {
-                announced = economy;
-                plugin.getLogger().info("Using Vault economy '" + Vault.name(economy) + "' from " + found[1] + ".");
-            }
+        if (found == null) {
+            return null;
         }
+        economy = found[0];
+        if (economy != announced) {
+            announced = economy;
+            plugin.getLogger().info("Using Vault economy '" + Vault.name(economy) + "' from " + found[1] + ".");
+        }
+        return economy;
+    }
+
+    private synchronized Object lastKnown() {
         return economy;
     }
 

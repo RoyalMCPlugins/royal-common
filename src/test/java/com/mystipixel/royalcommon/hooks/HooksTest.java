@@ -211,4 +211,13 @@ class HooksTest {
         assertFalse(Character.isHighSurrogate(fitted.charAt(fitted.length() - 4)), fitted);
         assertTrue(fitted.length() <= 255);
     }
+
+    @Test
+    void aDisabledSkyblockNeverConfirmsASave() throws Exception {
+        SkyblockSave save = new SkyblockSave(other(SkyblockApi.class.getName()));
+        installed = fakePlugin();
+        enabled = false;
+        assertFalse(save.canConfirm());
+        assertFalse(save.saveNowAsync(UUID.randomUUID()).get(), "the profile it restores later is older");
+    }
 }

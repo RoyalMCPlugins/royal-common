@@ -1,12 +1,12 @@
 package com.mystipixel.royalcommon.hooks;
 
 import java.lang.reflect.Method;
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ArmorMeta;
-import org.bukkit.inventory.meta.BlockStateMeta;
-import org.bukkit.inventory.meta.Damageable;
-import org.bukkit.inventory.meta.EnchantmentStorageMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
@@ -26,12 +26,22 @@ public final class RoyalItemsCheck {
 
     private Object service;
     private Method formatIfSupported;
+    private volatile Set<String> ignored = Set.of();
+
+    /**
+     * Data namespaces that only annotate a stack, such as an anti-dupe plugin's ownership mark, and never make
+     * it something else. Lower case. Call again after a config reload.
+     */
+    public void ignoreDataFrom(Collection<String> namespaces) {
+        ignored = Set.copyOf(namespaces);
+    }
 
     /** A vanilla item with nothing added, or exactly what RoyalItems makes of that material. */
     public boolean isPlain(ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
             return false;
         }
+        stack = withoutIgnoredData(stack);
         if (isUntouched(stack)) {
             return true;
         }
@@ -52,28 +62,28 @@ public final class RoyalItemsCheck {
     }
 
     /**
-     * No name, lore, enchantments, model data, plugin data, damage, stored enchantments, armour trim or block
-     * contents: the item as the game hands it out.
+     * The item exactly as the game hands it out. Anything on it at all makes it something else: a name, damage,
+     * enchantments, plugin data, what a bundle or shulker box holds, which potion or book it is.
      */
     public static boolean isUntouched(ItemStack stack) {
-        if (!stack.hasItemMeta()) {
-            return true;
+        return !stack.hasItemMeta() || stack.isSimilar(new ItemStack(stack.getType()));
+    }
+
+    private ItemStack withoutIgnoredData(ItemStack stack) {
+        Set<String> namespaces = ignored;
+        if (namespaces.isEmpty() || !stack.hasItemMeta()) {
+            return stack;
         }
         ItemMeta meta = stack.getItemMeta();
-        if (meta.hasDisplayName() || meta.hasItemName() || meta.hasLore() || meta.hasEnchants()
-                || meta.hasCustomModelData() || !meta.getPersistentDataContainer().isEmpty()) {
-            return false;
+        List<NamespacedKey> marks = meta.getPersistentDataContainer().getKeys().stream()
+                .filter(key -> namespaces.contains(key.getNamespace())).toList();
+        if (marks.isEmpty()) {
+            return stack;
         }
-        if (meta instanceof Damageable damageable && damageable.hasDamage()) {
-            return false;
-        }
-        if (meta instanceof EnchantmentStorageMeta storage && storage.hasStoredEnchants()) {
-            return false;
-        }
-        if (meta instanceof ArmorMeta armor && armor.hasTrim()) {
-            return false;
-        }
-        return !(meta instanceof BlockStateMeta blockState && blockState.hasBlockState());
+        marks.forEach(meta.getPersistentDataContainer()::remove);
+        ItemStack copy = stack.clone();
+        copy.setItemMeta(meta);
+        return copy;
     }
 
     // RoyalItems may register its service after this plugin enables, and may be reloaded, so the provider is
