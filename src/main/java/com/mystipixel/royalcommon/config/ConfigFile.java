@@ -10,6 +10,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.logging.Logger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 
@@ -132,6 +135,26 @@ public final class ConfigFile {
                     + " fixed.");
             return new Reload(false, e.getMessage());
         }
+    }
+
+    /**
+     * For a reload command: reloads every file and tells the sender about each one that was not reloaded, in
+     * red, one line per file. Send your own success message only when this returns true, so the command can
+     * never claim success over a broken file.
+     *
+     * @return true when every file was reloaded
+     */
+    public static boolean reloadAll(CommandSender sender, ConfigFile... files) {
+        boolean ok = true;
+        for (ConfigFile file : files) {
+            Reload result = file.reload();
+            if (!result.ok()) {
+                ok = false;
+                sender.sendMessage(Component.text("Not reloaded: " + result.problem()
+                        + ". The values from before stay in use until it is fixed.", NamedTextColor.RED));
+            }
+        }
+        return ok;
     }
 
     /**

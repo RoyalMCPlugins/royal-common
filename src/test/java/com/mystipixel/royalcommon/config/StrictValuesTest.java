@@ -112,4 +112,15 @@ class StrictValuesTest {
         assertEquals("2d", Durations.format(172_800_000));
         assertEquals("1d 1s", Durations.format(86_401_000));
     }
+
+    @Test
+    void aBareNumberKeepsTheUnitTheSettingAlwaysHad() throws Exception {
+        YamlConfiguration yaml = yaml("minutes: 5\nticks: 40\nmixed: 90s\n");
+        ConfigProblems problems = new ConfigProblems("config.yml");
+        assertEquals(300_000, StrictValues.durationMillis(yaml, "minutes", java.util.concurrent.TimeUnit.MINUTES, problems).getAsLong());
+        assertEquals(2_000, StrictValues.durationMillis(yaml, "ticks", null, problems).getAsLong());
+        assertEquals(90_000, StrictValues.durationMillis(yaml, "mixed", java.util.concurrent.TimeUnit.MINUTES, problems).getAsLong(),
+                "a written unit always wins");
+        assertTrue(problems.isEmpty());
+    }
 }

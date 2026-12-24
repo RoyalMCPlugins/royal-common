@@ -140,4 +140,21 @@ class MissingKeysTest {
         assertThrows(BadYamlException.class, () -> MissingKeys.in(config).apply());
         assertEquals(broken, onDisk());
     }
+
+    @Test
+    void keepsOnlyTheNewestBackups() throws Exception {
+        for (int i = 1; i <= 5; i++) {
+            Files.writeString(dir.resolve("config.yml.bak-2026010" + i + "-000000"), "old " + i);
+        }
+        ConfigFile config = load("fee: 250\n");
+        MissingKeys.Result result = MissingKeys.in(config).apply();
+        assertFalse(result.keys().isEmpty());
+        try (var files = Files.list(dir)) {
+            List<String> backups = files.map(path -> path.getFileName().toString())
+                    .filter(name -> name.contains(".bak-")).sorted().toList();
+            assertEquals(3, backups.size(), backups.toString());
+            assertEquals("config.yml.bak-20260104-000000", backups.get(0));
+            assertEquals(result.backup().getName(), backups.get(2));
+        }
+    }
 }

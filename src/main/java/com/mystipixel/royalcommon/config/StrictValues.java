@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.bukkit.configuration.ConfigurationSection;
@@ -26,7 +27,10 @@ public final class StrictValues {
     private StrictValues() {
     }
 
-    /** An amount of money, zero or more. */
+    /**
+     * An amount of money, zero or more. An explicit 0 is a valid cost (free on purpose); decimals are kept as
+     * written, and rounding to the currency's digits is the economy hook's job.
+     */
     public static OptionalDouble cost(ConfigurationSection section, String path, ConfigProblems problems) {
         Object raw = section == null ? null : section.get(path);
         if (raw == null) {
@@ -41,14 +45,26 @@ public final class StrictValues {
 
     /** A length of time in milliseconds, zero or more. A bare number is seconds. */
     public static OptionalLong durationMillis(ConfigurationSection section, String path, ConfigProblems problems) {
+        return durationMillis(section, path, TimeUnit.SECONDS, problems);
+    }
+
+    /**
+     * A length of time in milliseconds, zero or more.
+     *
+     * @param bareUnit what a number without a unit means. Pass what the key has always meant (minutes, or
+     *                 {@code null} for ticks), so moving an existing setting to this parser changes nothing.
+     */
+    public static OptionalLong durationMillis(ConfigurationSection section, String path, TimeUnit bareUnit,
+                                              ConfigProblems problems) {
         Object raw = section == null ? null : section.get(path);
         if (raw == null) {
             return OptionalLong.empty();
         }
-        OptionalLong millis = parseDurationMillis(raw.toString());
+        OptionalLong millis = parseDurationMillis(raw.toString(), bareUnit);
         if (millis.isEmpty()) {
             problems.add(path(section, path), "'" + raw + "' is not a duration (use for example 45s, 4h30m, 2d,"
-                    + " or a whole number of seconds)");
+                    + " or a whole number of " + (bareUnit == null ? "ticks" : bareUnit.name().toLowerCase(Locale.ROOT))
+                    + ")");
         }
         return millis;
     }
@@ -100,6 +116,11 @@ public final class StrictValues {
      * seconds; empty for anything else, fractions included.
      */
     public static OptionalLong parseDurationMillis(String text) {
+        return parseDurationMillis(text, TimeUnit.SECONDS);
+    }
+
+    /** As {@link #parseDurationMillis(String)}, with a number without a unit read as bareUnit, or ticks when null. */
+    public static OptionalLong parseDurationMillis(String text, TimeUnit bareUnit) {
         if (text == null) {
             return OptionalLong.empty();
         }
@@ -109,7 +130,9 @@ public final class StrictValues {
         }
         try {
             if (trimmed.chars().allMatch(Character::isDigit)) {
-                return OptionalLong.of(Math.multiplyExact(Long.parseLong(trimmed), 1000L));
+                long bare = Long.parseLong(trimmed);
+                return OptionalLong.of(bareUnit == null ? Math.multiplyExact(bare, 50L)
+                        : Math.multiplyExact(bare, bareUnit.toMillis(1)));
             }
             Matcher part = DURATION_PART.matcher(trimmed);
             long total = 0;

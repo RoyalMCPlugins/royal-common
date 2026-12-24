@@ -7,6 +7,8 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -25,7 +27,9 @@ import org.bukkit.configuration.file.YamlConfiguration;
  * }
  * }</pre>
  *
- * Call it at startup after {@link ConfigFile#load} succeeded. Saving re-emits the YAML, so the quoting and
+ * Call it at startup after {@link ConfigFile#load} succeeded, never from a reload command (an admin editing
+ * the file while the server runs must not have it rewritten under them), and never on a {@code config.yml}
+ * that eco manages. The newest three backups are kept. Saving re-emits the YAML, so the quoting and
  * wrapping of existing lines can change the first time keys are added; values and comments do not.
  */
 public final class MissingKeys {
@@ -37,6 +41,7 @@ public final class MissingKeys {
     public record Result(List<String> keys, File backup) {
     }
 
+    static final int BACKUPS_KEPT = 3;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final ConfigFile config;
@@ -101,8 +106,27 @@ public final class MissingKeys {
         File backup = new File(file.getParentFile(), file.getName() + ".bak-" + LocalDateTime.now().format(STAMP));
         Files.copy(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING);
         AtomicFiles.write(file, content);
+        pruneBackups(file);
         config.reload();
         return new Result(List.copyOf(added), backup);
+    }
+
+    // one backup per upgrade that added keys; the newest few are enough to go back
+    private static void pruneBackups(File file) {
+        File[] backups = file.getAbsoluteFile().getParentFile()
+                .listFiles((dir, name) -> name.startsWith(file.getName() + ".bak-"));
+        if (backups == null || backups.length <= BACKUPS_KEPT) {
+            return;
+        }
+        // the timestamp sorts as text
+        Arrays.sort(backups, Comparator.comparing(File::getName));
+        for (int i = 0; i < backups.length - BACKUPS_KEPT; i++) {
+            try {
+                Files.deleteIfExists(backups[i].toPath());
+            } catch (IOException ignored) {
+                // an old backup that will not delete is harmless
+            }
+        }
     }
 
     private static boolean underAny(String path, Set<String> sections) {

@@ -59,4 +59,12 @@ class ClickGuardTest {
         assertTrue(open.accept(alice, ClickType.LEFT));
         assertTrue(open.accept(alice, ClickType.LEFT));
     }
+
+    @Test
+    void aMenuCanAllowHotbarKeys() {
+        ClickGuard open = new ClickGuard(0, clock::get).allowHotbarKeys();
+        assertTrue(open.accept(alice, ClickType.NUMBER_KEY));
+        assertTrue(open.accept(alice, ClickType.SWAP_OFFHAND));
+        assertFalse(open.accept(alice, ClickType.DOUBLE_CLICK));
+    }
 }
