@@ -2,11 +2,13 @@ package com.mystipixel.royalcommon.storage;
 
 import java.time.Duration;
 import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -26,18 +28,26 @@ import org.bukkit.plugin.Plugin;
  * database.close();
  * }</pre>
  *
- * A task that throws is logged and the rest still run. Work that is still running in the database when
+ * A tick that is cancelled before it runs, as an eco plugin's reload does, is scheduled again within about a
+ * second, so results are late then but never stuck.
+ *
+ * <p>A task that throws is logged and the rest still run. Work that is still running in the database when
  * {@code finish} gives up can commit afterwards with nobody left to hand its result to; that is logged as SEVERE
  * so staff can put it right. On MySQL, give {@code finish} longer than {@code lock-wait-seconds}.
  */
 public final class MainQueue implements MainThread {
 
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
-    private final AtomicBoolean scheduled = new AtomicBoolean();
+    // the tick that is due to run the queue; null when none is
+    private final AtomicReference<Object> pending = new AtomicReference<>();
     private final Consumer<Runnable> nextTick;
+    private final BooleanSupplier active;
     private final Logger logger;
     // guarded by tasks; set once finish() has run the last task
     private boolean finished;
+
+    // how long a scheduled tick may take before the queue schedules another
+    private static final long RECHECK_MILLIS = 1000;
 
     // how long finish() waits past its timeout for the interrupted statement to end, so its outcome is known
     private static final Duration STOP_GRACE = Duration.ofSeconds(2);
@@ -47,7 +57,13 @@ public final class MainQueue implements MainThread {
      *                 {@link #finish} runs the queue
      */
     public MainQueue(Consumer<Runnable> nextTick, Logger logger) {
+        this(nextTick, () -> true, logger);
+    }
+
+    // active: whether nextTick can do anything now; without it a disabled plugin would be re-checked for good
+    MainQueue(Consumer<Runnable> nextTick, BooleanSupplier active, Logger logger) {
         this.nextTick = nextTick;
+        this.active = active;
         this.logger = logger;
     }
 
@@ -61,7 +77,7 @@ public final class MainQueue implements MainThread {
                     // and finish() runs it
                 }
             }
-        }, plugin.getLogger());
+        }, plugin::isEnabled, plugin.getLogger());
     }
 
     @Override
@@ -75,12 +91,26 @@ public final class MainQueue implements MainThread {
             }
             tasks.add(task);
         }
-        if (scheduled.compareAndSet(false, true)) {
-            nextTick.accept(() -> {
-                scheduled.set(false);
-                drain();
-            });
+        schedule();
+    }
+
+    // A scheduled tick can be cancelled without a word: eco cancels all of its plugin's tasks on every reload,
+    // including the one it does at the end of startup. So each tick is checked on a moment later. When it was
+    // only late, both run and the second finds an empty queue.
+    private void schedule() {
+        Object tick = new Object();
+        if (!pending.compareAndSet(null, tick)) {
+            return;
         }
+        CompletableFuture.delayedExecutor(RECHECK_MILLIS, TimeUnit.MILLISECONDS).execute(() -> {
+            if (pending.compareAndSet(tick, null) && !tasks.isEmpty() && active.getAsBoolean()) {
+                schedule();
+            }
+        });
+        nextTick.accept(() -> {
+            pending.compareAndSet(tick, null);
+            drain();
+        });
     }
 
     /**

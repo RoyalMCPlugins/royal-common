@@ -2,13 +2,18 @@ package com.mystipixel.royalcommon.storage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 
@@ -115,5 +120,54 @@ class MainQueueTest {
         queue.execute(() -> { });
         assertEquals(1, logged.size());
         assertFalse(queue.drain(), "nothing runs off the main thread after the shutdown");
+    }
+
+    // eco cancels every scheduler task of its plugin on a reload, and reloads once at the end of each startup
+    @Test
+    void aCancelledTickIsScheduledAgainWithoutANewResult() throws Exception {
+        BlockingQueue<Runnable> ticks = new LinkedBlockingQueue<>();
+        MainQueue queue = new MainQueue(ticks::add, LOGGER);
+        List<String> ran = new ArrayList<>();
+        queue.execute(() -> ran.add("payout"));
+        assertNotNull(ticks.poll(), "scheduled, then cancelled by the reload: it never runs");
+
+        Runnable again = ticks.poll(5, TimeUnit.SECONDS);
+        assertNotNull(again, "the payout is stuck");
+        again.run();
+        assertEquals(List.of("payout"), ran);
+
+        queue.execute(() -> ran.add("next"));
+        Runnable next = ticks.poll(5, TimeUnit.SECONDS);
+        assertNotNull(next);
+        next.run();
+        assertEquals(List.of("payout", "next"), ran);
+        assertNull(ticks.poll(1500, TimeUnit.MILLISECONDS), "no more ticks once the queue is empty");
+    }
+
+    // a server that froze for longer than the re-check: the first tick was only late, not cancelled
+    @Test
+    void aLateTickDoesNotRunATaskTwice() throws Exception {
+        BlockingQueue<Runnable> ticks = new LinkedBlockingQueue<>();
+        MainQueue queue = new MainQueue(ticks::add, LOGGER);
+        List<String> ran = new ArrayList<>();
+        queue.execute(() -> ran.add("payout"));
+        Runnable late = ticks.poll();
+        Runnable again = ticks.poll(5, TimeUnit.SECONDS);
+        assertNotNull(again);
+        late.run();
+        again.run();
+        assertEquals(List.of("payout"), ran);
+    }
+
+    @Test
+    void aDisabledPluginIsNotRecheckedButItsResultsStillRunInFinish() throws Exception {
+        BlockingQueue<Runnable> ticks = new LinkedBlockingQueue<>();
+        MainQueue queue = new MainQueue(ticks::add, () -> false, LOGGER);
+        List<String> ran = new ArrayList<>();
+        queue.execute(() -> ran.add("payout"));
+        assertNotNull(ticks.poll());
+        assertNull(ticks.poll(1500, TimeUnit.MILLISECONDS));
+        queue.finish(new DbExecutor("Test", queue, LOGGER), Duration.ofSeconds(1));
+        assertEquals(List.of("payout"), ran);
     }
 }
