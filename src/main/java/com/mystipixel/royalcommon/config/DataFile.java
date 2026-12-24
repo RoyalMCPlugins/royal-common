@@ -18,6 +18,8 @@ public final class DataFile {
     private final String name;
     // guarded by this; true while the file on disk is one this class could not parse
     private boolean broken;
+    // guarded by this; whether the file on disk has been looked at, by load() or by save()
+    private boolean checked;
 
     private DataFile(File dataFolder, String name) {
         if (name == null || name.isBlank() || name.startsWith("/") || name.contains("..")) {
@@ -50,12 +52,17 @@ public final class DataFile {
      *                          admin the file, the line and that {@link #backup} holds the previous good copy.
      */
     public synchronized YamlConfiguration load() throws BadYamlException {
+        checked = true;
         if (!file.exists()) {
             broken = false;
             return new YamlConfiguration();
         }
         try {
             YamlConfiguration yaml = Yaml.parse(file, name);
+            if (isBlank(file) && !isBlank(backup())) {
+                throw new BadYamlException(name + ": is empty, but " + backup().getName() + " still holds data (a crash"
+                        + " while saving can do this). Copy it back, or delete both files to start fresh", null);
+            }
             broken = false;
             return yaml;
         } catch (BadYamlException e) {
@@ -64,20 +71,38 @@ public final class DataFile {
         }
     }
 
+    private static boolean isBlank(File file) throws BadYamlException {
+        try {
+            return !file.isFile() || Files.readString(file.toPath()).isBlank();
+        } catch (IOException e) {
+            throw new BadYamlException(file.getName() + ": could not be read: " + e.getMessage(), e);
+        }
+    }
+
     /**
      * Writes the data. Safe to call off the main thread; calls on one {@code DataFile} run one at a time.
      *
      * @throws IOException when the write failed (the file on disk is unchanged), or when the file on disk
-     *                     failed to parse on the last {@link #load} and is still there
+     *                     does not parse
      */
     public synchronized void save(YamlConfiguration yaml) throws IOException {
+        if (!checked) {
+            try {
+                load();
+            } catch (BadYamlException e) {
+                throw new IOException(e.getMessage() + "; refusing to overwrite it", e);
+            }
+        }
         if (broken && file.exists()) {
             throw new IOException(name + " could not be parsed and has not been fixed or moved away;"
                     + " refusing to overwrite it");
         }
         broken = false;
         String content = yaml.saveToString();
-        if (file.isFile()) {
+        if (content.isBlank()) {
+            content = "{}\n";   // so that an empty file always means a write that went wrong
+        }
+        if (file.isFile() && file.length() > 0) {
             Files.copy(file.toPath(), backup().toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
         AtomicFiles.write(file, content);

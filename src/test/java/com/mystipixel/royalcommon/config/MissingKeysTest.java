@@ -157,4 +157,38 @@ class MissingKeysTest {
             assertEquals(result.backup().getName(), backups.get(2));
         }
     }
+
+    @Test
+    void aSectionEmptiedByTheAdminStaysEmpty() throws Exception {
+        ConfigFile config = load("fee: 250\nlevels:\n");
+        MissingKeys.Result result = MissingKeys.in(config).keepAsIs("levels").apply();
+        assertTrue(result.keys().stream().noneMatch(key -> key.startsWith("levels")), result.keys().toString());
+        ConfigFile next = load(Files.readString(dir.resolve("config.yml")));
+        assertTrue(MissingKeys.in(next).keepAsIs("levels").apply().keys().isEmpty(), "nor on the start after that");
+    }
+
+    @Test
+    void sectionsWithoutDefaultsAreNeverAdded() throws Exception {
+        jar.put("config.yml", SHIPPED);
+        Files.writeString(dir.resolve("config.yml"), "fee: 250\nlevels:\n  one:\n    cost: 100\n");
+        ConfigFile config = ConfigFile.of(dir.toFile(), "config.yml",
+                name -> new ByteArrayInputStream(jar.get(name).getBytes(StandardCharsets.UTF_8)),
+                Logger.getLogger("MissingKeysTest")).noDefaultsUnder("levels", "rewards").build();
+        config.load();
+        List<String> keys = MissingKeys.in(config).apply().keys();
+        assertTrue(keys.contains("limits.max-price"));
+        assertTrue(keys.stream().noneMatch(key -> key.startsWith("levels") || key.startsWith("rewards")), keys.toString());
+    }
+
+    @Test
+    void theAdminsOwnBackupsAreLeftAlone() throws Exception {
+        for (String name : List.of("old", "working", "zz", "2024")) {
+            Files.writeString(dir.resolve("config.yml.bak-" + name), "mine");
+        }
+        MissingKeys.Result result = MissingKeys.in(load("fee: 250\n")).apply();
+        assertTrue(result.backup().isFile());
+        for (String name : List.of("old", "working", "zz", "2024")) {
+            assertTrue(Files.exists(dir.resolve("config.yml.bak-" + name)));
+        }
+    }
 }

@@ -163,4 +163,33 @@ class ConfigFileTest {
         String problem = Yaml.problem(dir.resolve("bad.yml").toFile(), "bad.yml");
         assertTrue(problem.startsWith("bad.yml line "), problem);
     }
+
+    @Test
+    void anEmptyConfigDoesNotRunOnShippedDefaults() throws Exception {
+        jar.put("config.yml", SHIPPED);
+        write("config.yml", "");
+        assertThrows(BadYamlException.class, config("config.yml").build()::load);
+        ConfigFile list = config("config.yml").defaultsFromJar(false).build();
+        list.load();
+        assertTrue(list.yaml().getKeys(false).isEmpty(), "a list file may be emptied on purpose");
+    }
+
+    @Test
+    void aFolderInPlaceOfTheFileIsAnError() throws Exception {
+        jar.put("config.yml", SHIPPED);
+        Files.createDirectory(dir.resolve("config.yml"));
+        assertThrows(BadYamlException.class, config("config.yml").build()::load);
+    }
+
+    @Test
+    void aReloadWhileTheFileIsMissingKeepsTheLiveValues() throws Exception {
+        jar.put("config.yml", SHIPPED);
+        write("config.yml", "fee: 250\n");
+        ConfigFile config = config("config.yml").build();
+        config.load();
+        Files.delete(dir.resolve("config.yml"));
+        assertFalse(config.reload().ok());
+        assertEquals(250, config.yaml().getInt("fee"));
+        assertFalse(Files.exists(dir.resolve("config.yml")));
+    }
 }

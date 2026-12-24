@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -116,18 +115,24 @@ public final class ConfigFile {
      * Reads the file for the first time, copying the jar's version out when the admin has none. Call from
      * {@code onEnable} and do not start the plugin when it throws.
      *
-     * @throws BadYamlException when the file exists and does not parse, or cannot be read or created
+     * @throws BadYamlException when the file exists and does not parse, is empty while the jar's copy is not
+     *                          (unless {@link Builder#defaultsFromJar} is off), or cannot be read or created
      */
     public void load() throws BadYamlException {
+        copyOutIfMissing();
         read();
     }
 
     /**
      * Reads the file again. When it does not parse, nothing changes: {@link #yaml} keeps returning the last
-     * good copy, the problem is logged and returned for the command sender.
+     * good copy, the problem is logged and returned for the command sender. The same goes for a file that has
+     * disappeared since it was loaded: only a restart writes the jar's copy out again.
      */
     public Reload reload() {
         try {
+            if (fromFile && !file.exists()) {
+                throw new BadYamlException(name + ": is missing; put it back, or restart to get the default file", null);
+            }
             read();
             return new Reload(true, null);
         } catch (BadYamlException e) {
@@ -180,8 +185,10 @@ public final class ConfigFile {
     }
 
     private synchronized void read() throws BadYamlException {
-        copyOutIfMissing();
         boolean own = file.isFile();
+        if (!own && file.exists()) {
+            throw new BadYamlException(name + ": is a folder, not a file", null);
+        }
         YamlConfiguration loaded;
         if (own) {
             loaded = Yaml.parse(file, name);
@@ -192,6 +199,10 @@ public final class ConfigFile {
         if (defaultsFromJar && own) {
             YamlConfiguration defaults = shipped();
             if (defaults != null) {
+                if (file.length() == 0 && !defaults.getKeys(false).isEmpty()) {
+                    throw new BadYamlException(name + ": is empty; restore it, or delete it and restart to get the"
+                            + " default file", null);
+                }
                 for (String section : noDefaultsUnder) {
                     defaults.set(section, null);
                 }
@@ -210,14 +221,14 @@ public final class ConfigFile {
             if (in == null) {
                 return;
             }
-            File parent = file.getParentFile();
-            if (parent != null) {
-                Files.createDirectories(parent.toPath());
-            }
-            Files.copy(in, file.toPath());
+            AtomicFiles.write(file, in.readAllBytes());
         } catch (IOException e) {
             throw new BadYamlException(name + ": could not be created: " + e.getMessage(), e);
         }
+    }
+
+    List<String> sectionsWithoutDefaults() {
+        return noDefaultsUnder;
     }
 
     /** A fresh parse of the jar's copy, comments included; null when the jar has none. */

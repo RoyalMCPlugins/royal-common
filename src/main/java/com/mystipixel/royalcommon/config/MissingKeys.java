@@ -9,11 +9,15 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.regex.Pattern;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
  * Adds the settings a newer jar ships and the admin's file lacks, with their comments, so owners see new
@@ -58,7 +62,8 @@ public final class MissingKeys {
     /**
      * List-like sections (levels, categories, rewards, zones): when the admin's file has the section, nothing
      * is added inside it, or an entry they deleted would come back. A section that is missing entirely is
-     * still added whole.
+     * still added whole. Sections named in {@link ConfigFile.Builder#noDefaultsUnder} are never added at all and
+     * need not be repeated here.
      */
     public MissingKeys keepAsIs(String... sections) {
         keepAsIs.addAll(List.of(sections));
@@ -78,14 +83,20 @@ public final class MissingKeys {
         }
         YamlConfiguration own = Yaml.parse(file, config.name());
         Set<String> closed = new HashSet<>();
+        Map<?, ?> raw = raw(file);
         for (String section : keepAsIs) {
             if (own.isSet(section)) {
+                closed.add(section);
+            } else if (hasKey(raw, section)) {
+                // "zones:" with every entry deleted. Bukkit drops a key without a value when it saves, and the
+                // next start would then see no section, so it is written as an empty one
+                own.createSection(section);
                 closed.add(section);
             }
         }
         List<String> added = new ArrayList<>();
         for (String path : shipped.getKeys(true)) {
-            if (own.isSet(path) || underAny(path, closed) || blockedByValue(own, path)) {
+            if (own.isSet(path) || underAny(path, closed) || atOrUnder(path, config.sectionsWithoutDefaults()) || blockedByValue(own, path)) {
                 continue;
             }
             Object value = shipped.get(path);
@@ -113,8 +124,10 @@ public final class MissingKeys {
 
     // one backup per upgrade that added keys; the newest few are enough to go back
     private static void pruneBackups(File file) {
+        // only names written by apply(); an admin's own config.yml.bak-old is not ours to delete
+        Pattern ours = Pattern.compile(Pattern.quote(file.getName()) + "\\.bak-\\d{8}-\\d{6}");
         File[] backups = file.getAbsoluteFile().getParentFile()
-                .listFiles((dir, name) -> name.startsWith(file.getName() + ".bak-"));
+                .listFiles((dir, name) -> ours.matcher(name).matches());
         if (backups == null || backups.length <= BACKUPS_KEPT) {
             return;
         }
@@ -127,6 +140,29 @@ public final class MissingKeys {
                 // an old backup that will not delete is harmless
             }
         }
+    }
+
+    private static Map<?, ?> raw(File file) throws IOException {
+        LoaderOptions options = new LoaderOptions();
+        options.setCodePointLimit(Integer.MAX_VALUE);
+        options.setMaxAliasesForCollections(Integer.MAX_VALUE);
+        Object root = new org.yaml.snakeyaml.Yaml(new SafeConstructor(options)).load(Files.readString(file.toPath()));
+        return root instanceof Map<?, ?> map ? map : Map.of();
+    }
+
+    private static boolean hasKey(Map<?, ?> root, String path) {
+        Object at = root;
+        for (String part : path.split("\\.")) {
+            if (!(at instanceof Map<?, ?> map) || !map.containsKey(part)) {
+                return false;
+            }
+            at = map.get(part);
+        }
+        return true;
+    }
+
+    private static boolean atOrUnder(String path, List<String> sections) {
+        return sections.contains(path) || underAny(path, Set.copyOf(sections));
     }
 
     private static boolean underAny(String path, Set<String> sections) {
