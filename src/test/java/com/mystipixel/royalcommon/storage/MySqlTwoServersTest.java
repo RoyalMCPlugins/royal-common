@@ -391,4 +391,24 @@ class MySqlTwoServersTest {
             }
         }
     }
+
+    @Test
+    void twoServersWithOneIdFindEachOther() throws Exception {
+        table("server");
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("MySqlTwoServersTest");
+        DuplicateServerCheck original = new DuplicateServerCheck(a, prefix, "lobby", logger);
+        DuplicateServerCheck copy = new DuplicateServerCheck(b, prefix, "lobby", logger);
+        together(() -> {
+            original.createTable();
+            return original.beat();
+        }, () -> {
+            copy.createTable();
+            return copy.beat();
+        });
+        boolean first = original.beat();
+        boolean second = copy.beat();
+        assertTrue(!first || !second);
+        assertFalse(original.beat());
+        assertFalse(copy.beat());
+    }
 }

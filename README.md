@@ -75,6 +75,7 @@ The full API with examples is in each class's Javadoc. In short:
 - `Lease`: one server at a time runs a network-wide job.
 - `SchemaVersion`: migrations that are safe when servers start together.
 - `ServerId`: the id each server uses in leases and hand-off rows.
+- `DuplicateServerCheck`: warns when two running servers use the same id, as after copying a server folder.
 - `SqlFailures`: tells a database outage from a bad row.
 
 `com.mystipixel.royalcommon.hooks`: other plugins, reached without a build-time dependency. Each does nothing when the other plugin is missing.
