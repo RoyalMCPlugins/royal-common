@@ -14,10 +14,12 @@ import org.junit.jupiter.api.Test;
 
 class MainQueueTest {
 
+    private static final Logger LOGGER = Logger.getLogger("MainQueueTest");
+
     @Test
     void runsOnTheNextTickAndSchedulesOnce() {
         List<Runnable> ticks = new ArrayList<>();
-        MainQueue queue = new MainQueue(ticks::add);
+        MainQueue queue = new MainQueue(ticks::add, LOGGER);
         List<String> ran = new ArrayList<>();
         queue.execute(() -> ran.add("a"));
         queue.execute(() -> ran.add("b"));
@@ -34,8 +36,8 @@ class MainQueueTest {
     // a plugin that is disabling: the scheduler takes nothing, as MainQueue.bukkit does then
     @Test
     void finishRunsWhatAShutdownWouldHaveDropped() {
-        MainQueue queue = new MainQueue(task -> { });
-        DbExecutor db = new DbExecutor("Test", queue, Logger.getLogger("MainQueueTest"));
+        MainQueue queue = new MainQueue(task -> { }, LOGGER);
+        DbExecutor db = new DbExecutor("Test", queue, LOGGER);
         List<String> steps = new CopyOnWriteArrayList<>();
 
         // take the money in the database, pay the purse on the main thread, then log it in the database again
@@ -54,8 +56,8 @@ class MainQueueTest {
 
     @Test
     void finishGivesUpAfterTheTimeoutAndReportsWhatWasLeft() throws Exception {
-        MainQueue queue = new MainQueue(task -> { });
-        DbExecutor db = new DbExecutor("Test", queue, Logger.getLogger("MainQueueTest"));
+        MainQueue queue = new MainQueue(task -> { }, LOGGER);
+        DbExecutor db = new DbExecutor("Test", queue, LOGGER);
         CountDownLatch never = new CountDownLatch(1);
         db.submit("stuck", () -> {
             never.await();
@@ -66,5 +68,52 @@ class MainQueueTest {
         assertFalse(report.drained());
         assertTrue(report.leftOver().contains("stuck"), report.leftOver().toString());
         assertTrue(System.nanoTime() - start < Duration.ofSeconds(3).toNanos());
+    }
+
+    @Test
+    void aTaskThatThrowsDoesNotStopTheRefundBehindIt() {
+        MainQueue queue = new MainQueue(task -> { }, LOGGER);
+        DbExecutor db = new DbExecutor("Test", queue, LOGGER);
+        List<String> ran = new ArrayList<>();
+        queue.execute(() -> {
+            throw new IllegalStateException("a callback failed");
+        });
+        queue.execute(() -> ran.add("refund"));
+        assertTrue(queue.finish(db, Duration.ofSeconds(5)).drained());
+        assertEquals(List.of("refund"), ran);
+        assertTrue(db.submit("after", () -> 1).isCompletedExceptionally(), "the database thread was still shut down");
+    }
+
+    @Test
+    void aWithdrawalThatCommitsJustAfterTheTimeoutIsStillPaidOut() {
+        MainQueue queue = new MainQueue(task -> { }, LOGGER);
+        DbExecutor db = new DbExecutor("Test", queue, LOGGER);
+        List<String> paid = new ArrayList<>();
+        db.submit("withdraw", () -> {
+            long end = System.nanoTime() + Duration.ofMillis(700).toNanos();
+            while (System.nanoTime() < end) {
+                Thread.onSpinWait();   // a driver that ignores the interrupt
+            }
+            return 50;
+        }).thenAcceptAsync(amount -> paid.add("paid " + amount), queue);
+        assertFalse(queue.finish(db, Duration.ofMillis(200)).drained());
+        assertEquals(List.of("paid 50"), paid);
+    }
+
+    @Test
+    void aResultAfterFinishIsReportedInsteadOfVanishing() {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        logger.setFilter(record -> {
+            logged.add(record.getMessage());
+            return false;
+        });
+        MainQueue queue = new MainQueue(task -> { }, logger);
+        queue.finish(new DbExecutor("Test", queue, logger), Duration.ofSeconds(1));
+        assertTrue(logged.isEmpty(), logged.toString());
+        queue.execute(() -> { });
+        assertEquals(1, logged.size());
+        assertFalse(queue.drain(), "nothing runs off the main thread after the shutdown");
     }
 }

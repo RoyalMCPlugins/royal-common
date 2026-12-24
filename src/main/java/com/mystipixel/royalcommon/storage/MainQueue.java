@@ -8,6 +8,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 
@@ -21,20 +23,32 @@ import org.bukkit.plugin.Plugin;
  * DbExecutor db = new DbExecutor("RoyalBank", main, getLogger());
  * // onDisable, after new actions are refused:
  * main.finish(db, Duration.ofSeconds(10));
+ * database.close();
  * }</pre>
+ *
+ * A task that throws is logged and the rest still run. Work that is still running in the database when
+ * {@code finish} gives up can commit afterwards with nobody left to hand its result to; that is logged as SEVERE
+ * so staff can put it right. On MySQL, give {@code finish} longer than {@code lock-wait-seconds}.
  */
 public final class MainQueue implements MainThread {
 
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean scheduled = new AtomicBoolean();
     private final Consumer<Runnable> nextTick;
+    private final Logger logger;
+    // guarded by tasks; set once finish() has run the last task
+    private boolean finished;
+
+    // how long finish() waits past its timeout for the interrupted statement to end, so its outcome is known
+    private static final Duration STOP_GRACE = Duration.ofSeconds(2);
 
     /**
      * @param nextTick schedules a runnable on the main thread; it may do nothing, and then {@link #drain} or
      *                 {@link #finish} runs the queue
      */
-    public MainQueue(Consumer<Runnable> nextTick) {
+    public MainQueue(Consumer<Runnable> nextTick, Logger logger) {
         this.nextTick = nextTick;
+        this.logger = logger;
     }
 
     public static MainQueue bukkit(Plugin plugin) {
@@ -47,12 +61,20 @@ public final class MainQueue implements MainThread {
                     // and finish() runs it
                 }
             }
-        });
+        }, plugin.getLogger());
     }
 
     @Override
     public void execute(Runnable task) {
-        tasks.add(task);
+        synchronized (tasks) {
+            if (finished) {
+                logger.log(Level.SEVERE, "A database result arrived after shutdown had finished, so the step that"
+                        + " follows it (a payout, a refund, a returned item) did not run. Check the database task"
+                        + " reported as unfinished above.", new IllegalStateException("late result"));
+                return;
+            }
+            tasks.add(task);
+        }
         if (scheduled.compareAndSet(false, true)) {
             nextTick.accept(() -> {
                 scheduled.set(false);
@@ -61,13 +83,20 @@ public final class MainQueue implements MainThread {
         }
     }
 
-    /** Runs everything queued, including what those tasks queue. True when anything ran. Main thread only. */
+    /**
+     * Runs everything queued, including what those tasks queue. A task that throws is logged and does not stop
+     * the others. True when anything ran. Main thread only.
+     */
     public boolean drain() {
         boolean ran = false;
         Runnable task;
         while ((task = tasks.poll()) != null) {
-            task.run();
             ran = true;
+            try {
+                task.run();
+            } catch (Exception | Error e) {
+                logger.log(Level.SEVERE, "A step after a database task failed", e);
+            }
         }
         return ran;
     }
@@ -75,7 +104,8 @@ public final class MainQueue implements MainThread {
     /**
      * For {@code onDisable}, after new actions are refused: lets queued database work and the main-thread
      * steps that follow it (a refund, a payout, the second transaction that puts something back) run to the
-     * end, then shuts the database thread down. Gives up waiting after timeout; the report lists what was left.
+     * end, then shuts the database thread down. Gives up waiting after timeout (plus up to two seconds for the
+     * interrupted statement to end); the report lists what was left. Never throws because of a task.
      */
     public DbExecutor.ShutdownReport finish(DbExecutor db, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -86,8 +116,18 @@ public final class MainQueue implements MainThread {
             }
         } while (drain());
         DbExecutor.ShutdownReport report = db.shutdown(Duration.ofNanos(Math.max(0L, deadline - System.nanoTime())));
-        drain();
-        return report;
+        if (!report.drained()) {
+            db.awaitStopped(STOP_GRACE);
+        }
+        while (true) {
+            drain();
+            synchronized (tasks) {
+                if (tasks.isEmpty()) {
+                    finished = true;
+                    return report;
+                }
+            }
+        }
     }
 
     // the database thread runs in order, so once this marker has run everything submitted before it has too
