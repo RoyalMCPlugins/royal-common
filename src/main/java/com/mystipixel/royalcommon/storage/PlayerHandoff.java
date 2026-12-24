@@ -136,7 +136,8 @@ public final class PlayerHandoff {
 
     /**
      * Records that the quit save has committed. Call only after that commit. Does nothing when another server
-     * has taken the player over in the meantime.
+     * has taken the player over in the meantime. Run this and {@link #markActive} for the same player in order,
+     * on one thread such as the {@link DbExecutor}'s, or a quick rejoin could stop being refreshed.
      *
      * @return false when the row belongs to another server or is missing
      */

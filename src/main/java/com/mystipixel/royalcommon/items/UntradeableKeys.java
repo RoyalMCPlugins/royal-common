@@ -81,8 +81,11 @@ public final class UntradeableKeys {
     }
 
     private boolean refuses(ItemStack stack, int depth) {
-        if (depth >= MAX_DEPTH || stack == null || !stack.hasItemMeta()) {
+        if (stack == null || !stack.hasItemMeta()) {
             return false;
+        }
+        if (depth >= MAX_DEPTH) {
+            return true;   // nested too deep to check, so not to be trusted
         }
         ItemMeta meta = stack.getItemMeta();
         if (matches(meta)) {

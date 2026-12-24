@@ -186,5 +186,20 @@ public final class Database implements AutoCloseable {
                 // nothing useful to do with a pool that will not close during shutdown
             }
         }
+        if (dialect() == Dialect.MYSQL) {
+            stopMysqlCleanupThread();
+        }
+    }
+
+    // Connector/J keeps a thread that would pin this plugin's class loader after a plugin reload. Each plugin
+    // has its own copy of the driver, so this stops no other plugin's.
+    private static void stopMysqlCleanupThread() {
+        try {
+            Class<?> cleanup = Class.forName("com.mysql.cj.jdbc.AbandonedConnectionCleanupThread", false,
+                    Database.class.getClassLoader());
+            cleanup.getMethod("uncheckedShutdown").invoke(null);
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // another driver, or none
+        }
     }
 }
