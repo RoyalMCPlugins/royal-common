@@ -85,6 +85,35 @@ class PlayerHandoffTest {
         assertEquals(PlayerHandoff.Status.STALE, waiting.check(alice).status());
     }
 
+    // The crashed server comes back and heartbeats again, so its old rows never go stale by themselves.
+    @Test
+    void aCrashedServerThatRestartsStopsClaimingItsPlayers() throws Exception {
+        UUID bob = UUID.randomUUID();
+        UUID carol = UUID.randomUUID();
+        PlayerHandoff crashed = new PlayerHandoff(db, "royaltest", "crashed", Duration.ofMillis(300));
+        PlayerHandoff other = new PlayerHandoff(db, "royaltest", "other", Duration.ofMillis(300));
+        crashed.markActive(alice);
+        crashed.markActive(bob);
+        other.markActive(carol);
+        // the process dies here: no markSaved for alice or bob
+
+        PlayerHandoff restarted = new PlayerHandoff(db, "royaltest", "crashed", Duration.ofMillis(300));
+        assertEquals(2, restarted.heartbeat(), "without the fix the restarted server keeps both rows fresh");
+        assertEquals(PlayerHandoff.Status.ACTIVE_ELSEWHERE, other.check(alice).status());
+
+        assertEquals(2, restarted.releaseLeftovers());
+        assertEquals(0, restarted.heartbeat());
+        assertEquals(PlayerHandoff.Status.SAVED, other.check(alice).status());
+        assertTrue(other.check(bob).ready());
+        assertEquals(PlayerHandoff.Status.THIS_SERVER, other.check(carol).status(), "another server's players are untouched");
+        assertEquals(PlayerHandoff.Status.ACTIVE_ELSEWHERE, restarted.check(carol).status());
+        assertEquals(0, restarted.releaseLeftovers());
+
+        // and the player can then move on normally
+        other.markActive(alice);
+        assertEquals(PlayerHandoff.Status.ACTIVE_ELSEWHERE, restarted.check(alice).status());
+    }
+
     @Test
     void sqliteNeverWaits() throws SQLException {
         lobby.markActive(alice);

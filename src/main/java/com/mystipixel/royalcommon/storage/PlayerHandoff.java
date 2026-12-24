@@ -17,6 +17,10 @@ import java.util.UUID;
  * time, epoch ms). A row whose server stopped calling {@link #heartbeat} for longer than the stale threshold
  * is treated as left behind by a crash and ignored.
  *
+ * <p>Call {@link #releaseLeftovers} once when the plugin enables, before the first {@link #heartbeat}. A server
+ * that crashed leaves its players ACTIVE, and when it comes back its own heartbeat would keep those rows fresh
+ * for good: the other servers would then wait for a save that is never coming.
+ *
  * <p>On SQLite there is only one server, so {@link #awaitSaved} returns at once.
  *
  * <p>Proxy switches: Velocity and BungeeCord disconnect a player from the old server only after the new one
@@ -133,6 +137,25 @@ public final class PlayerHandoff {
                 statement.setString(1, player.toString());
                 statement.setString(2, serverId);
                 return statement.executeUpdate() > 0;
+            }
+        });
+    }
+
+    /**
+     * Marks every player this server id still holds as ACTIVE as SAVED. Call once at enable, after
+     * {@link #createTable} and before the first {@link #heartbeat} or {@link #markActive}: nobody is online
+     * yet, so any ACTIVE row with this id is left from a run that ended without its quit saves (a crash or a
+     * kill), and whatever that run managed to write is all there is to load.
+     *
+     * @return how many rows were released; worth a log line when it is not zero
+     */
+    public int releaseLeftovers() throws SQLException {
+        String sql = "UPDATE " + table + " SET state = 'SAVED', updated_at = " + db.dialect().nowMillis()
+                + " WHERE server_id = ? AND state = 'ACTIVE'";
+        return db.inTransaction(tx -> {
+            try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
+                statement.setString(1, serverId);
+                return statement.executeUpdate();
             }
         });
     }
