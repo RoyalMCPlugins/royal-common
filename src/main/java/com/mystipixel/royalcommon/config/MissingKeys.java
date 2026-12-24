@@ -10,14 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.regex.Pattern;
-import java.util.Map;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.configuration.file.YamlConfiguration;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
  * Adds the settings a newer jar ships and the admin's file lacks, with their comments, so owners see new
@@ -33,8 +26,11 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  *
  * Call it at startup after {@link ConfigFile#load} succeeded, never from a reload command (an admin editing
  * the file while the server runs must not have it rewritten under them), and never on a {@code config.yml}
- * that eco manages. The newest three backups are kept. Saving re-emits the YAML, so the quoting and
- * wrapping of existing lines can change the first time keys are added; values and comments do not.
+ * that eco manages. The newest three backups are kept.
+ *
+ * <p>New settings are inserted as whole lines, copied from the jar's file with their comments; no existing line
+ * changes. Where that is not possible (the admin wrote the section on one line, or left it without entries) the
+ * setting is not added and keeps reading the shipped default.
  */
 public final class MissingKeys {
 
@@ -77,49 +73,27 @@ public final class MissingKeys {
      */
     public Result apply() throws BadYamlException, IOException {
         File file = config.file();
-        YamlConfiguration shipped = config.shipped();
+        String shipped = config.shippedText();
         if (shipped == null || !file.isFile()) {
             return new Result(List.of(), null);
         }
-        YamlConfiguration own = Yaml.parse(file, config.name());
-        Set<String> closed = new HashSet<>();
-        Map<?, ?> raw = raw(file);
-        for (String section : keepAsIs) {
-            if (own.isSet(section)) {
-                closed.add(section);
-            } else if (hasKey(raw, section)) {
-                // "zones:" with every entry deleted. Bukkit drops a key without a value when it saves, and the
-                // next start would then see no section, so it is written as an empty one
-                own.createSection(section);
-                closed.add(section);
-            }
+        Yaml.parse(file, config.name());
+        YamlInsert insert = new YamlInsert(Files.readString(file.toPath()), shipped, keepAsIs,
+                config.sectionsWithoutDefaults());
+        insert.run();
+        if (!insert.skipped().isEmpty()) {
+            config.logger().info(config.name() + ": these newer settings could not be added without rewriting your"
+                    + " lines, so they use their defaults: " + insert.skipped());
         }
-        List<String> added = new ArrayList<>();
-        for (String path : shipped.getKeys(true)) {
-            if (own.isSet(path) || underAny(path, closed) || atOrUnder(path, config.sectionsWithoutDefaults()) || blockedByValue(own, path)) {
-                continue;
-            }
-            Object value = shipped.get(path);
-            if (value instanceof ConfigurationSection) {
-                own.createSection(path);
-            } else {
-                own.set(path, value);
-            }
-            own.setComments(path, shipped.getComments(path));
-            own.setInlineComments(path, shipped.getInlineComments(path));
-            added.add(path);
-        }
-        if (added.isEmpty()) {
+        if (insert.added().isEmpty()) {
             return new Result(List.of(), null);
         }
-        own.options().width(4096);
-        String content = own.saveToString();
         File backup = new File(file.getParentFile(), file.getName() + ".bak-" + LocalDateTime.now().format(STAMP));
         Files.copy(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        AtomicFiles.write(file, content);
+        AtomicFiles.write(file, insert.text());
         pruneBackups(file);
         config.reload();
-        return new Result(List.copyOf(added), backup);
+        return new Result(List.copyOf(insert.added()), backup);
     }
 
     // one backup per upgrade that added keys; the newest few are enough to go back
@@ -140,49 +114,5 @@ public final class MissingKeys {
                 // an old backup that will not delete is harmless
             }
         }
-    }
-
-    private static Map<?, ?> raw(File file) throws IOException {
-        LoaderOptions options = new LoaderOptions();
-        options.setCodePointLimit(Integer.MAX_VALUE);
-        options.setMaxAliasesForCollections(Integer.MAX_VALUE);
-        Object root = new org.yaml.snakeyaml.Yaml(new SafeConstructor(options)).load(Files.readString(file.toPath()));
-        return root instanceof Map<?, ?> map ? map : Map.of();
-    }
-
-    private static boolean hasKey(Map<?, ?> root, String path) {
-        Object at = root;
-        for (String part : path.split("\\.")) {
-            if (!(at instanceof Map<?, ?> map) || !map.containsKey(part)) {
-                return false;
-            }
-            at = map.get(part);
-        }
-        return true;
-    }
-
-    private static boolean atOrUnder(String path, List<String> sections) {
-        return sections.contains(path) || underAny(path, Set.copyOf(sections));
-    }
-
-    private static boolean underAny(String path, Set<String> sections) {
-        for (String section : sections) {
-            if (path.startsWith(section + ".")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // the admin replaced a shipped section with a plain value (rewards: none); adding below it would turn
-    // their value back into a section
-    private static boolean blockedByValue(YamlConfiguration own, String path) {
-        for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
-            String parent = path.substring(0, dot);
-            if (own.isSet(parent) && !own.isConfigurationSection(parent)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

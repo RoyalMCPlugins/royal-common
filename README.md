@@ -59,7 +59,7 @@ The full API with examples is in each class's Javadoc. In short:
 `com.mystipixel.royalcommon.config`: reading YAML without surprises.
 
 - `ConfigFile`: one editable file backed by the jar's copy. A broken file is an error at startup and is ignored on reload (the last good copy stays in use); the admin's file is never written.
-- `MissingKeys`: adds settings a newer jar ships to the admin's file, with comments and a backup.
+- `MissingKeys`: adds settings a newer jar ships to the admin's file, with their comments and a backup. No existing line changes.
 - `DataFile`: a file the plugin writes itself; atomic saves, and a corrupt file is never replaced.
 - `StrictValues`, `ConfigProblems`, `Durations`: costs, durations and counts where a typo is reported instead of becoming zero.
 - `Yaml`, `BadYamlException`: strict parsing with a one-line `file line N: problem` message.

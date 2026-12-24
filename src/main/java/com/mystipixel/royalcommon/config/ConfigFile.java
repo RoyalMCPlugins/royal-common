@@ -231,6 +231,17 @@ public final class ConfigFile {
         return noDefaultsUnder;
     }
 
+    Logger logger() {
+        return logger;
+    }
+
+    /** The jar's copy as text; null when the jar has none. */
+    String shippedText() throws IOException {
+        try (InputStream in = resources.apply(name)) {
+            return in == null ? null : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
     /** A fresh parse of the jar's copy, comments included; null when the jar has none. */
     YamlConfiguration shipped() throws BadYamlException {
         try (InputStream in = resources.apply(name)) {
