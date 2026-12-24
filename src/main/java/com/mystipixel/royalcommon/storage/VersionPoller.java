@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 import javax.sql.DataSource;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -98,6 +99,20 @@ public final class VersionPoller<K> {
         }
     }
 
+    /**
+     * Makes the next poll report these keys again, whatever version it finds. Call it when the reload that
+     * {@code onChanged} started for a key failed: the poll already counted the new version as seen, so without
+     * this the stale copy would stay until someone changes the row again. Keys that are not tracked are
+     * ignored. A later {@link #seen} with the real version, after a reload that worked, ends the retrying.
+     */
+    public void retry(Collection<K> keys) {
+        synchronized (lock) {
+            for (K key : keys) {
+                lastSeen.computeIfPresent(key, (k, version) -> Long.MIN_VALUE);
+            }
+        }
+    }
+
     /** Stops tracking a key, e.g. when its player leaves. A poll already running will not track it again. */
     public void forget(K key) {
         synchronized (lock) {
@@ -167,7 +182,13 @@ public final class VersionPoller<K> {
             if (!polling.compareAndSet(false, true)) {
                 return;
             }
-            poll(keys.get()).whenComplete((changed, failure) -> polling.set(false));
+            try {
+                poll(keys.get()).whenComplete((changed, failure) -> polling.set(false));
+            } catch (RuntimeException e) {
+                // without this one failed key lookup would leave the flag set and end polling for good
+                polling.set(false);
+                plugin.getLogger().log(Level.WARNING, "Could not start a version poll; trying again next time", e);
+            }
         }, periodTicks, periodTicks);
     }
 

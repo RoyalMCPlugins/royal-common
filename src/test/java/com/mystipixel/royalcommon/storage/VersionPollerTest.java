@@ -186,4 +186,28 @@ class VersionPollerTest {
 
         assertEquals(Set.of(alice), slow.poll(List.of(alice)).get(5, TimeUnit.SECONDS));
     }
+
+    // the reload that followed a report failed (connection drop): the change must be reported again
+    @Test
+    void retryReportsAKeyAgainUntilItIsSeen() throws Exception {
+        UUID alice = UUID.randomUUID();
+        UUID stranger = UUID.randomUUID();
+        write(alice, 1);
+        poller.seen(alice, 1);
+        write(alice, 2);
+        assertEquals(Set.of(alice), poll(alice));
+        assertEquals(Set.of(), poll(alice), "the bug: counted as seen although the reload never happened");
+
+        poller.retry(List.of(alice, stranger));
+        assertEquals(Set.of(alice), poll(alice));
+        poller.retry(List.of(alice));
+        assertEquals(Set.of(alice), poll(alice), "still failing, still reported");
+
+        poller.retry(List.of(alice));
+        poller.seen(alice, 2); // the reload worked this time
+        assertEquals(Set.of(), poll(alice));
+
+        write(stranger, 5);
+        assertEquals(Set.of(), poll(stranger), "retry does not start tracking a key");
+    }
 }

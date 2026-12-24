@@ -333,4 +333,62 @@ class MySqlTwoServersTest {
             return row.getLong(1);
         }
     }
+
+    // RC-1: server A crashes with a player online and comes back; server B must be able to load the player
+    @Test
+    void aCrashedServerThatRestartsLetsItsPlayersJoinElsewhere() throws Exception {
+        String handoffPrefix = prefix + "c";
+        tables.add(handoffPrefix + "_player_session");
+        UUID alice = UUID.randomUUID();
+        PlayerHandoff serverA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(2));
+        PlayerHandoff serverB = new PlayerHandoff(b, handoffPrefix, "server-b", Duration.ofSeconds(2));
+        serverA.createTable();
+        serverA.markActive(alice);
+        // server A dies here without a quit save, restarts with the same id and heartbeats again
+
+        PlayerHandoff restartedA = new PlayerHandoff(a, handoffPrefix, "server-a", Duration.ofSeconds(2));
+        assertEquals(0, restartedA.heartbeat(), "a restarted server does not keep the crashed run's rows fresh");
+        assertEquals(0, restartedA.releaseLeftovers(), "too fresh to tell from a twin server's live player");
+        assertEquals(PlayerHandoff.Status.TIMED_OUT, serverB.awaitSaved(alice, Duration.ofMillis(300)).status());
+
+        Thread.sleep(1200);
+        restartedA.heartbeat();
+        assertEquals(1, restartedA.releaseLeftovers());
+        PlayerHandoff.Result result = serverB.awaitSaved(alice, Duration.ofSeconds(5));
+        assertEquals(PlayerHandoff.Status.SAVED, result.status());
+        assertTrue(result.ready());
+
+        // without the release call the row frees itself once stale
+        UUID bob = UUID.randomUUID();
+        serverA.markActive(bob);
+        Thread.sleep(2300);
+        restartedA.heartbeat();
+        assertEquals(PlayerHandoff.Status.STALE, serverB.awaitSaved(bob, Duration.ofSeconds(1)).status());
+    }
+
+    // RC-5: the opener shortens the row lock wait on every connection
+    @Test
+    void theOpenerSetsAShortLockWait() throws Exception {
+        java.util.regex.Matcher url = java.util.regex.Pattern.compile("jdbc:mysql://([^:/]+)(?::(\\d+))?/([^?]+).*")
+                .matcher(System.getenv("ROYALCOMMON_TEST_MYSQL_URL"));
+        assertTrue(url.matches(), "ROYALCOMMON_TEST_MYSQL_URL must look like jdbc:mysql://host:port/database");
+        org.bukkit.configuration.file.YamlConfiguration storage = new org.bukkit.configuration.file.YamlConfiguration();
+        storage.set("type", "mysql");
+        storage.set("mysql.host", url.group(1));
+        storage.set("mysql.port", url.group(2) == null ? 3306 : Integer.parseInt(url.group(2)));
+        storage.set("mysql.database", url.group(3));
+        storage.set("mysql.username", System.getenv().getOrDefault("ROYALCOMMON_TEST_MYSQL_USER", "root"));
+        storage.set("mysql.password", System.getenv().getOrDefault("ROYALCOMMON_TEST_MYSQL_PASSWORD", ""));
+        storage.set("mysql.properties", "useSSL=false&allowPublicKeyRetrieval=true");
+        storage.set("mysql.lock-wait-seconds", 7);
+        storage.set("mysql.pool-size", 3);
+        java.nio.file.Path folder = java.nio.file.Files.createTempDirectory("royalcommon");
+        try (Database database = Database.open(DatabaseSettings.from(storage).poolName("RoyalTest").build(),
+                folder.toFile(), java.util.logging.Logger.getLogger("MySqlTwoServersTest"))) {
+            assertEquals(Dialect.MYSQL, database.dialect());
+            for (int i = 0; i < 3; i++) {
+                assertEquals(7, TestDb.queryLong(database.tx(), "SELECT @@SESSION.innodb_lock_wait_timeout"));
+            }
+        }
+    }
 }

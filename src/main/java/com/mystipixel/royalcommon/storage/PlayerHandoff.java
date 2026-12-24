@@ -6,7 +6,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Hands a player's data from one server to the next on a shared database. The server a player is on marks
@@ -16,6 +21,11 @@ import java.util.UUID;
  * <p>Table {@code <prefix>_player_session}: uuid, server_id, state (ACTIVE or SAVED), updated_at (database
  * time, epoch ms). A row whose server stopped calling {@link #heartbeat} for longer than the stale threshold
  * is treated as left behind by a crash and ignored.
+ *
+ * <p>A heartbeat only refreshes the players this object marked active itself. A server that crashed leaves its
+ * players ACTIVE; when it comes back under the same id it does not know them, so their rows go stale like those
+ * of a server that never returned, instead of being kept fresh for good and locking the players out of every
+ * other server. {@link #releaseLeftovers} at enable frees such rows sooner.
  *
  * <p>On SQLite there is only one server, so {@link #awaitSaved} returns at once.
  *
@@ -54,11 +64,14 @@ public final class PlayerHandoff {
     }
 
     private static final long POLL_MILLIS = 100;
+    private static final int HEARTBEAT_CHUNK = 500;
 
     private final TxRunner db;
     private final String table;
     private final String serverId;
     private final Duration staleAfter;
+    // players this object marked active and has not seen saved; the only rows heartbeat() refreshes
+    private final Set<UUID> held = ConcurrentHashMap.newKeySet();
 
     /**
      * @param staleAfter how long an ACTIVE row may go without a heartbeat before it counts as abandoned;
@@ -106,6 +119,8 @@ public final class PlayerHandoff {
                 : "INSERT INTO " + table + " (uuid, server_id, state, updated_at) VALUES (?, ?, 'ACTIVE', " + now
                 + ") ON CONFLICT(uuid) DO UPDATE SET server_id = excluded.server_id, state = 'ACTIVE',"
                 + " updated_at = excluded.updated_at";
+        // before the statement: a heartbeat that runs meanwhile must already count the player
+        held.add(player);
         db.inTransaction(tx -> {
             try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
                 statement.setString(1, player.toString());
@@ -121,32 +136,77 @@ public final class PlayerHandoff {
 
     /**
      * Records that the quit save has committed. Call only after that commit. Does nothing when another server
-     * has taken the player over in the meantime.
+     * has taken the player over in the meantime. Run this and {@link #markActive} for the same player in order,
+     * on one thread such as the {@link DbExecutor}'s, or a quick rejoin could stop being refreshed.
      *
      * @return false when the row belongs to another server or is missing
      */
     public boolean markSaved(UUID player) throws SQLException {
         String sql = "UPDATE " + table + " SET state = 'SAVED', updated_at = " + db.dialect().nowMillis()
                 + " WHERE uuid = ? AND server_id = ?";
-        return db.inTransaction(tx -> {
+        boolean saved = db.inTransaction(tx -> {
             try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
                 statement.setString(1, player.toString());
                 statement.setString(2, serverId);
                 return statement.executeUpdate() > 0;
             }
         });
+        // only once the statement went through: a caller retrying after an SQLException still holds the player
+        held.remove(player);
+        return saved;
     }
 
-    /** Refreshes every ACTIVE row of this server so other servers don't treat them as stale. */
-    public int heartbeat() throws SQLException {
-        String sql = "UPDATE " + table + " SET updated_at = " + db.dialect().nowMillis()
-                + " WHERE server_id = ? AND state = 'ACTIVE'";
+    /**
+     * Frees the rows a previous run of this server left ACTIVE: every row with this server id that is ACTIVE
+     * and has not been refreshed for half the stale threshold. Call once at enable, after {@link #createTable};
+     * worth a log line when it returns more than zero. Without the call such rows free themselves when they go
+     * stale.
+     *
+     * <p>Rows refreshed recently are left alone on purpose. If two servers were given the same id by mistake
+     * (a copied server folder), the other one's live players have fresh rows, and releasing those would let a
+     * third server load a player who is still online.
+     *
+     * @return how many rows were released
+     */
+    public int releaseLeftovers() throws SQLException {
+        String now = db.dialect().nowMillis();
+        String sql = "UPDATE " + table + " SET state = 'SAVED', updated_at = " + now
+                + " WHERE server_id = ? AND state = 'ACTIVE' AND updated_at < " + now + " - ?";
         return db.inTransaction(tx -> {
             try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
                 statement.setString(1, serverId);
+                statement.setLong(2, staleAfter.toMillis() / 2);
                 return statement.executeUpdate();
             }
         });
+    }
+
+    /**
+     * Refreshes the ACTIVE rows of the players this object marked active, so other servers don't treat them
+     * as stale. Rows with this server id that it did not mark itself (left by a run that crashed) are not
+     * refreshed.
+     *
+     * @return how many rows were refreshed
+     */
+    public int heartbeat() throws SQLException {
+        List<UUID> players = new ArrayList<>(held);
+        int refreshed = 0;
+        for (int from = 0; from < players.size(); from += HEARTBEAT_CHUNK) {
+            List<UUID> chunk = players.subList(from, Math.min(players.size(), from + HEARTBEAT_CHUNK));
+            String sql = "UPDATE " + table + " SET updated_at = " + db.dialect().nowMillis()
+                    + " WHERE server_id = ? AND state = 'ACTIVE' AND uuid IN ("
+                    + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")";
+            refreshed += db.inTransaction(tx -> {
+                try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
+                    statement.setString(1, serverId);
+                    for (int i = 0; i < chunk.size(); i++) {
+                        statement.setString(i + 2, chunk.get(i).toString());
+                    }
+                    return statement.executeUpdate();
+                }
+            });
+        }
+        return refreshed;
     }
 
     /** One look at the player's row, without waiting. */

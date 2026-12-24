@@ -90,4 +90,32 @@ class LeaseTest {
         survivalKeeper.tick();
         assertEquals(1, survivalRuns.get());
     }
+
+    @Test
+    void renewingDoesNotNeedThePlaceholderInsert() throws SQLException {
+        assertTrue(lobby.tryAcquireOrRenew("sweep", Duration.ofMinutes(1)));
+        assertTrue(lobby.tryAcquireOrRenew("sweep", Duration.ofMinutes(1)));
+        assertFalse(survival.tryAcquireOrRenew("sweep", Duration.ofMinutes(1)));
+        assertTrue(lobby.isHolder("sweep"));
+        assertFalse(survival.isHolder("sweep"));
+    }
+
+    @Test
+    void aStoppedKeeperIsNotHeldAndDoesNotRunTheJob() throws SQLException {
+        AtomicInteger runs = new AtomicInteger();
+        Lease.Keeper[] self = new Lease.Keeper[1];
+        // stop() arrives while the job of an earlier renewal is still running
+        Lease.Keeper keeper = lobby.keep("interest", Duration.ofMinutes(1), () -> {
+            runs.incrementAndGet();
+            self[0].stop();
+        }, Logger.getLogger("LeaseTest"));
+        self[0] = keeper;
+
+        keeper.tick();
+        assertEquals(1, runs.get());
+        assertFalse(keeper.isHeld());
+        keeper.tick();
+        assertEquals(1, runs.get(), "nothing runs after stop");
+        assertFalse(keeper.isHeld());
+    }
 }
