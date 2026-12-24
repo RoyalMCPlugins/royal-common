@@ -95,7 +95,8 @@ class MissingKeysTest {
         assertEquals(1000, after.getInt("limits.max-price"));
         assertEquals("&aSold!", after.getString("sold-message"));
         assertFalse(after.isSet("levels.two"), "an entry the admin deleted from a list section must not come back");
-        assertEquals(List.of("fee", "limits", "levels", "rewards", "sold-message"), List.copyOf(after.getKeys(false)));
+        assertEquals(List.of("fee", "limits", "sold-message", "levels", "rewards"), List.copyOf(after.getKeys(false)),
+                "a new key goes after the one it follows in the shipped file");
 
         assertNotNull(result.backup());
         assertEquals(own, Files.readString(result.backup().toPath()));
@@ -190,5 +191,119 @@ class MissingKeysTest {
         for (String name : List.of("old", "working", "zz", "2024")) {
             assertTrue(Files.exists(dir.resolve("config.yml.bak-" + name)));
         }
+    }
+
+    // the admin's file must come out byte for byte the same, apart from whole new lines
+    private static void assertOnlyInserted(String before, String after, String... inserted) {
+        List<String> left = new java.util.ArrayList<>(List.of(after.split("\n", -1)));
+        for (String line : inserted) {
+            assertTrue(left.remove(line), "missing line: " + line + "\n" + after);
+        }
+        assertEquals(before, String.join("\n", left));
+    }
+
+    private MissingKeys.Result apply(String shipped, String own, String... keepAsIs) throws Exception {
+        jar.put("config.yml", shipped);
+        Files.writeString(dir.resolve("config.yml"), own);
+        ConfigFile config = ConfigFile.of(dir.toFile(), "config.yml",
+                name -> new ByteArrayInputStream(jar.get(name).getBytes(StandardCharsets.UTF_8)),
+                Logger.getLogger("MissingKeysTest")).build();
+        config.load();
+        return MissingKeys.in(config).keepAsIs(keepAsIs).apply();
+    }
+
+    @Test
+    void everyExistingLineStaysAsTheAdminWroteIt() throws Exception {
+        String own = """
+                # my server
+
+
+                fee:   250    # was 10
+                worlds: [ hub,  "pvp" ]   # inline list
+                blocked:
+                - stone   # too cheap
+                # dirt is fine since May
+                - 'sand'
+                # - gravel
+                limits:
+                    # four spaces here
+                    max-listings: 9
+                    # max-old: 3
+                text: >-
+                    folded
+                    text # not a comment
+                """;
+        MissingKeys.Result result = apply("""
+                fee: 10
+                worlds: []
+                blocked:
+                  - dirt
+                # new in 2.0
+                tax: 5   # percent
+                limits:
+                  max-listings: 5
+                  # the highest price
+                  max-price: 1000
+                text: hi
+                # the last
+                # new section
+                colours:
+                  # main colour
+                  main: "&a"
+                  lines:
+                    - "one"   # first
+                    # between
+                    - two
+                """, own);
+        assertEquals(List.of("tax", "limits.max-price", "colours", "colours.main", "colours.lines"), result.keys());
+        String text = onDisk();
+        assertOnlyInserted(own, text, "# new in 2.0", "tax: 5   # percent", "    # the highest price",
+                "    max-price: 1000", "# the last", "# new section", "colours:", "  # main colour", "  main: \"&a\"",
+                "  lines:", "    - \"one\"   # first", "    # between", "    - two");
+        assertTrue(text.contains("# - gravel\n# new in 2.0\ntax: 5   # percent\nlimits:"), text);
+        assertTrue(text.contains("    # max-old: 3\n    # the highest price\n    max-price: 1000\ntext:"), text);
+        assertTrue(apply(jar.get("config.yml"), text).keys().isEmpty(), "nothing left to add on the next start");
+    }
+
+    @Test
+    void windowsLineEndingsAndAMissingLastNewlineAreKept() throws Exception {
+        MissingKeys.Result result = apply("a: 1\nb: 2\nc: |\n  # text, not a comment\n  more\n", "# mine\r\na: 7\r\nb: 8");
+        assertEquals(List.of("c"), result.keys());
+        assertEquals("# mine\r\na: 7\r\nb: 8\r\nc: |\r\n  # text, not a comment\r\n  more\r\n", onDisk());
+    }
+
+    @Test
+    void aSectionInOneLineIsNotRewritten() throws Exception {
+        String own = "limits: {max: 5}\nempty:\n  # nothing here yet\n";
+        MissingKeys.Result result = apply("limits:\n  max: 1\n  min: 0\nempty:\n  a: 1\nfee: 2\n", own);
+        assertEquals(List.of("fee"), result.keys());
+        assertEquals(own + "fee: 2\n", onDisk(), "limits.min and empty.a keep reading the shipped default");
+    }
+
+    @Test
+    void aFileWithOnlyCommentsGetsEverything() throws Exception {
+        MissingKeys.Result result = apply("a: 1\n# two\nb:\n  c: 2\n", "# all defaults\n");
+        assertEquals(List.of("a", "b", "b.c"), result.keys());
+        assertEquals("# all defaults\na: 1\n# two\nb:\n  c: 2\n", onDisk());
+    }
+
+    @Test
+    void whatCannotBeInsertedSafelyIsLeftOut() throws Exception {
+        String own = "a: 1\n...\n";
+        MissingKeys.Result result = apply("a: 1\nb: &x 2\nc: *x\n", own);
+        assertEquals(1, YamlConfiguration.loadConfiguration(dir.resolve("config.yml").toFile()).getInt("a"));
+        assertTrue(result.keys().size() == 2 || onDisk().equals(own), onDisk());
+    }
+
+    @Test
+    void sectionsWithoutDefaultsAreCutOutOfANewSection() throws Exception {
+        jar.put("config.yml", "a: 1\nshop:\n  open: true\n  # an example\n  items:\n    x: 1\n  tax: 2\n");
+        Files.writeString(dir.resolve("config.yml"), "a: 1\n");
+        ConfigFile config = ConfigFile.of(dir.toFile(), "config.yml",
+                name -> new ByteArrayInputStream(jar.get(name).getBytes(StandardCharsets.UTF_8)),
+                Logger.getLogger("MissingKeysTest")).noDefaultsUnder("shop.items").build();
+        config.load();
+        assertEquals(List.of("shop", "shop.open", "shop.tax"), MissingKeys.in(config).apply().keys());
+        assertEquals("a: 1\nshop:\n  open: true\n  tax: 2\n", onDisk());
     }
 }
