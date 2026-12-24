@@ -1,0 +1,128 @@
+package com.mystipixel.royalcommon.config;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
+
+/**
+ * Adds the settings a newer jar ships and the admin's file lacks, with their comments, so owners see new
+ * options after an upgrade. Existing values, their order and the admin's comments are kept. A backup is written
+ * first.
+ *
+ * <pre>{@code
+ * MissingKeys.Result added = MissingKeys.in(config).keepAsIs("levels", "rewards").apply();
+ * if (!added.keys().isEmpty()) {
+ *     getLogger().info("Added new settings to config.yml: " + added.keys() + " (backup: " + added.backup().getName() + ")");
+ * }
+ * }</pre>
+ *
+ * Call it at startup after {@link ConfigFile#load} succeeded. Saving re-emits the YAML, so the quoting and
+ * wrapping of existing lines can change the first time keys are added; values and comments do not.
+ */
+public final class MissingKeys {
+
+    /**
+     * @param keys the paths that were added, in file order; empty when nothing was missing
+     * @param backup the copy of the file from before, or null when nothing was written
+     */
+    public record Result(List<String> keys, File backup) {
+    }
+
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+
+    private final ConfigFile config;
+    private final List<String> keepAsIs = new ArrayList<>();
+
+    private MissingKeys(ConfigFile config) {
+        this.config = config;
+    }
+
+    public static MissingKeys in(ConfigFile config) {
+        return new MissingKeys(config);
+    }
+
+    /**
+     * List-like sections (levels, categories, rewards, zones): when the admin's file has the section, nothing
+     * is added inside it, or an entry they deleted would come back. A section that is missing entirely is
+     * still added whole.
+     */
+    public MissingKeys keepAsIs(String... sections) {
+        keepAsIs.addAll(List.of(sections));
+        return this;
+    }
+
+    /**
+     * @throws BadYamlException when the file changed on disk since it was loaded and no longer parses; nothing
+     *                          is written then
+     * @throws IOException when the backup or the file could not be written; the file is unchanged then
+     */
+    public Result apply() throws BadYamlException, IOException {
+        File file = config.file();
+        YamlConfiguration shipped = config.shipped();
+        if (shipped == null || !file.isFile()) {
+            return new Result(List.of(), null);
+        }
+        YamlConfiguration own = Yaml.parse(file, config.name());
+        Set<String> closed = new HashSet<>();
+        for (String section : keepAsIs) {
+            if (own.isSet(section)) {
+                closed.add(section);
+            }
+        }
+        List<String> added = new ArrayList<>();
+        for (String path : shipped.getKeys(true)) {
+            if (own.isSet(path) || underAny(path, closed) || blockedByValue(own, path)) {
+                continue;
+            }
+            Object value = shipped.get(path);
+            if (value instanceof ConfigurationSection) {
+                own.createSection(path);
+            } else {
+                own.set(path, value);
+            }
+            own.setComments(path, shipped.getComments(path));
+            own.setInlineComments(path, shipped.getInlineComments(path));
+            added.add(path);
+        }
+        if (added.isEmpty()) {
+            return new Result(List.of(), null);
+        }
+        own.options().width(4096);
+        String content = own.saveToString();
+        File backup = new File(file.getParentFile(), file.getName() + ".bak-" + LocalDateTime.now().format(STAMP));
+        Files.copy(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        AtomicFiles.write(file, content);
+        config.reload();
+        return new Result(List.copyOf(added), backup);
+    }
+
+    private static boolean underAny(String path, Set<String> sections) {
+        for (String section : sections) {
+            if (path.startsWith(section + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // the admin replaced a shipped section with a plain value (rewards: none); adding below it would turn
+    // their value back into a section
+    private static boolean blockedByValue(YamlConfiguration own, String path) {
+        for (int dot = path.lastIndexOf('.'); dot > 0; dot = path.lastIndexOf('.', dot - 1)) {
+            String parent = path.substring(0, dot);
+            if (own.isSet(parent) && !own.isConfigurationSection(parent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
