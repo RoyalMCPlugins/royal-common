@@ -306,4 +306,35 @@ class MissingKeysTest {
         assertEquals(List.of("shop", "shop.open", "shop.tax"), MissingKeys.in(config).apply().keys());
         assertEquals("a: 1\nshop:\n  open: true\n  tax: 2\n", onDisk());
     }
+
+    // the parser counts these as line breaks too
+    @Test
+    void unusualLineBreaksInTheFileDoNotStopTheStart() throws Exception {
+        String own = "a: 1\nb: \"x\u2028\u2028y\"\n# next\u0085# line\nd: 4\n";
+        assertEquals(List.of("c"), apply("a: 1\nb: x\nc: 3\nd: 4\n", own).keys());
+        assertEquals("a: 1\nb: \"x\u2028\u2028y\"\nc: 3\n# next\u0085# line\nd: 4\n", onDisk());
+    }
+
+    @Test
+    void aLargeCompleteFileIsCheckedQuickly() throws Exception {
+        StringBuilder large = new StringBuilder();
+        for (int i = 0; i < 4000; i++) {
+            large.append(i % 10 == 0 ? "s" + i + ":\n" : "  k" + i + ": 1\n");
+        }
+        org.junit.jupiter.api.Assertions.assertTimeout(java.time.Duration.ofSeconds(8),
+                () -> assertTrue(apply(large.toString(), large.toString()).keys().isEmpty()));
+    }
+
+    @Test
+    void keepAsIsAlsoCoversKeysShippedOnOneLine() throws Exception {
+        assertTrue(apply("levels.one: 1\nlevels.two: 2\n", "levels:\n  one: 1\n", "levels").keys().isEmpty());
+        assertEquals(List.of("a.b"), apply("x: 1\na.b: 2\n", "x: 1\n").keys());
+    }
+
+    @Test
+    void commentsOfTheEntryAboveAreNotCopiedAlong() throws Exception {
+        String own = "list:\n  - a\n  # - b\n";
+        apply(own + "# mine\nnext: 1\n", own);
+        assertEquals(own + "# mine\nnext: 1\n", onDisk());
+    }
 }

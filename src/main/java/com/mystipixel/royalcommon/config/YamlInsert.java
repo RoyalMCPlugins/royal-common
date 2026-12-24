@@ -5,11 +5,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.yaml.snakeyaml.DumperOptions;
@@ -20,6 +22,7 @@ import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
 import org.yaml.snakeyaml.nodes.ScalarNode;
 import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
 
 /**
  * Copies keys from a shipped YAML text into an admin's, line by line, without touching a line the admin wrote.
@@ -30,15 +33,19 @@ import org.yaml.snakeyaml.nodes.SequenceNode;
  */
 final class YamlInsert {
 
+    private static final Pattern LINE_END = Pattern.compile("(?<=[\n\\u0085\\u2028\\u2029])|(?<=\r)(?!\n)");
+
     private final List<String> shippedLines;
     private final MappingNode shippedRoot;
-    private final YamlConfiguration shipped;
+    private final Map<String, Object> shippedValues;
     private final Collection<String> closed;
     private final Collection<String> never;
     private final List<String> added = new ArrayList<>();
     private final List<String> skipped = new ArrayList<>();
     private final String eol;
     private String text;
+    // the parse of text; an insertion moves the lines below it, so it is replaced together with text
+    private Node root;
     private Map<String, Object> values;
 
     /**
@@ -50,11 +57,12 @@ final class YamlInsert {
         String unix = withLastNewline(shippedText.replace("\r\n", "\n"), "\n");
         this.shippedLines = lines(unix);
         this.shippedRoot = compose(unix) instanceof MappingNode root && isBlock(root) ? root : null;
-        this.shipped = parse(unix);
+        this.shippedValues = values(parse(unix));
         this.closed = closed;
         this.never = never;
         this.eol = own.contains("\r\n") ? "\r\n" : "\n";
         this.text = withLastNewline(own, eol);
+        this.root = compose(text);
         this.values = values(parse(own));
     }
 
@@ -81,7 +89,6 @@ final class YamlInsert {
         if (shippedRoot == null) {
             return;
         }
-        Node root = compose(text);
         if (root == null || root instanceof MappingNode own && isBlock(own)) {
             fill(shippedRoot, "");
         }
@@ -101,7 +108,7 @@ final class YamlInsert {
             NodeTuple present = find(own(path), key);
             if (present == null) {
                 // the second test: Bukkit also reads "limits.max: 5" on one line as a nested key
-                if (!values.containsKey(full) && !insert(tuples, i, path, full)) {
+                if (!values.containsKey(full) && !insideClosed(full) && !insert(tuples, i, path, full)) {
                     skipped.add(full);
                 }
             } else if (tuples.get(i).getValueNode() instanceof MappingNode section && isBlock(section)
@@ -115,14 +122,23 @@ final class YamlInsert {
         }
     }
 
-    // composed afresh each time, because every insertion moves the lines below it
     private MappingNode own(String path) {
-        Node node = compose(text);
+        Node node = root;
         if (!path.isEmpty()) {
             // walk by node, as a key may itself contain a dot
             node = descend(node, path);
         }
         return node instanceof MappingNode mapping ? mapping : null;
+    }
+
+    // a shipped "levels.two: 2" on one line, where the admin has a levels section that is to stay as it is
+    private boolean insideClosed(String path) {
+        for (String section : closed) {
+            if (path.startsWith(section + ".") && values.containsKey(section)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Node descend(Node node, String path) {
@@ -144,18 +160,40 @@ final class YamlInsert {
         return null;
     }
 
+    // false when it cannot be done; the text is unchanged then
     private boolean insert(List<NodeTuple> tuples, int index, String parent, String full) {
+        try {
+            return tryInsert(tuples, index, parent, full);
+        } catch (RuntimeException odd) {
+            return false;   // a missing setting is never worth a plugin that does not start
+        }
+    }
+
+    private boolean tryInsert(List<NodeTuple> tuples, int index, String parent, String full) {
         Map<String, Object> expected = new LinkedHashMap<>(values);
         List<String> keys = new ArrayList<>();
-        for (Map.Entry<String, Object> entry : values(shipped).entrySet()) {
+        int cut = 0;
+        for (Map.Entry<String, Object> entry : shippedValues.entrySet()) {
             String path = entry.getKey();
-            if ((path.equals(full) || path.startsWith(full + ".")) && !atOrUnder(path, never)) {
+            if (path.equals(full) || path.startsWith(full + ".")) {
+                if (atOrUnder(path, never)) {
+                    cut++;
+                    continue;
+                }
                 expected.put(path, entry.getValue());
                 keys.add(path);
             }
         }
         if (keys.isEmpty()) {
-            return true;   // a shipped key without a value: nothing to add
+            // nothing to add for a key without a value; Bukkit renames a key such as "off", which is left out
+            return tuples.get(index).getValueNode().getTag().equals(Tag.NULL);
+        }
+        if (cut > 0 && keys.size() == 1) {
+            return true;   // a section with nothing left in it
+        }
+        for (int dot = full.lastIndexOf('.'); dot > 0; dot = full.lastIndexOf('.', dot - 1)) {
+            // "a.b: 1" on one line brings the section a with it
+            expected.putIfAbsent(full.substring(0, dot), ConfigurationSection.class);
         }
         MappingNode target = own(parent);
         if (target == null && !parent.isEmpty()) {
@@ -176,6 +214,7 @@ final class YamlInsert {
             return false;
         }
         text = candidate;
+        root = compose(candidate);
         values = expected;
         added.addAll(keys);
         return true;
@@ -186,7 +225,7 @@ final class YamlInsert {
         NodeTuple tuple = tuples.get(index);
         int first = firstLine(shippedLines, tuples, index);
         int last = lastLine(tuple, shippedLines);
-        Set<Integer> cut = new java.util.HashSet<>();
+        Set<Integer> cut = new HashSet<>();
         cutNever(tuple.getValueNode(), full, cut);
         int shift = indent - column(tuple);
         List<String> block = new ArrayList<>();
@@ -216,8 +255,11 @@ final class YamlInsert {
         for (int i = 0; i < tuples.size(); i++) {
             String full = path + "." + key(tuples.get(i));
             if (never.contains(full)) {
-                for (int line = firstLine(shippedLines, tuples, i); line <= lastLine(tuples.get(i), shippedLines); line++) {
-                    cut.add(line);
+                int line = firstLine(shippedLines, tuples, i);
+                int last = lastLine(tuples.get(i), shippedLines);
+                while (line <= last || line < shippedLines.size() && shippedLines.get(line).strip().startsWith("#")
+                        && indentOf(shippedLines.get(line)) > column(tuples.get(i))) {
+                    cut.add(line++);
                 }
             } else {
                 cutNever(tuples.get(i).getValueNode(), full, cut);
@@ -264,7 +306,9 @@ final class YamlInsert {
     private static int firstLine(List<String> lines, List<NodeTuple> tuples, int index) {
         int first = tuples.get(index).getKeyNode().getStartMark().getLine();
         int floor = index == 0 ? -1 : lastLine(tuples.get(index - 1), lines);
-        while (first - 1 > floor && lines.get(first - 1).strip().startsWith("#")) {
+        int column = column(tuples.get(index));
+        // a deeper comment belongs to the key above
+        while (first - 1 > floor && lines.get(first - 1).strip().startsWith("#") && indentOf(lines.get(first - 1)) <= column) {
             first--;
         }
         return first;
@@ -310,7 +354,7 @@ final class YamlInsert {
     }
 
     private List<String> missingUnder(String section) {
-        return values(shipped).keySet().stream().filter(path -> path.startsWith(section + ".")
+        return shippedValues.keySet().stream().filter(path -> path.startsWith(section + ".")
                 && !values.containsKey(path) && !atOrUnder(path, never) && !atOrUnder(path, closed)).toList();
     }
 
@@ -355,9 +399,9 @@ final class YamlInsert {
         return false;
     }
 
-    // with their line endings, so joining them gives the text back
+    // With their line endings, so joining them gives the text back. The same line breaks as the parser counts.
     private static List<String> lines(String text) {
-        return new ArrayList<>(text.isEmpty() ? List.of() : Arrays.asList(text.split("(?<=\n)")));
+        return new ArrayList<>(text.isEmpty() ? List.of() : Arrays.asList(LINE_END.split(text)));
     }
 
     private static Map<String, Object> values(YamlConfiguration yaml) {
