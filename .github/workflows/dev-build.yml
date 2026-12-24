@@ -82,6 +82,11 @@ jobs:
           else
             git worktree add --orphan -b maven-dev "$REPO_DIR"
           fi
+          # a re-run keeps its run number, and a published version never changes
+          if [ -d "$REPO_DIR/com/github/joogiebear/royal-common/${{ steps.prep.outputs.version }}" ]; then
+            echo "::error::${{ steps.prep.outputs.version }} is already published; start a new run instead of a re-run."
+            exit 1
+          fi
           mvn -B deploy -DskipTests -DaltDeploymentRepository=local::file://"$REPO_DIR"
           cd "$REPO_DIR"
           git add -A
