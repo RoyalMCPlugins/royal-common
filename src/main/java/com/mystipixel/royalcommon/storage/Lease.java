@@ -68,18 +68,29 @@ public final class Lease {
         String claim = "UPDATE " + table + " SET holder = ?, expires_at = " + now + " + ?"
                 + " WHERE name = ? AND (holder = ? OR expires_at < " + now + ")";
         return db.inTransaction(tx -> {
+            // A renewal is the common case and needs only the UPDATE. Inserting first, as this used to, takes
+            // a shared lock on the existing row on MySQL, and two servers renewing together could deadlock.
+            if (claim(tx, claim, name, ttl)) {
+                return true;
+            }
+            int inserted;
             try (PreparedStatement statement = tx.connection().prepareStatement(insert)) {
                 statement.setString(1, name);
-                statement.executeUpdate();
+                inserted = statement.executeUpdate();
             }
-            try (PreparedStatement statement = tx.connection().prepareStatement(claim)) {
-                statement.setString(1, serverId);
-                statement.setLong(2, ttl.toMillis());
-                statement.setString(3, name);
-                statement.setString(4, serverId);
-                return statement.executeUpdate() > 0;
-            }
+            // no new row means another server holds an unexpired lease
+            return inserted > 0 && claim(tx, claim, name, ttl);
         });
+    }
+
+    private boolean claim(Tx tx, String sql, String name, Duration ttl) throws SQLException {
+        try (PreparedStatement statement = tx.connection().prepareStatement(sql)) {
+            statement.setString(1, serverId);
+            statement.setLong(2, ttl.toMillis());
+            statement.setString(3, name);
+            statement.setString(4, serverId);
+            return statement.executeUpdate() > 0;
+        }
     }
 
     /** Asks the database whether this server holds an unexpired lease. */
@@ -158,7 +169,11 @@ public final class Lease {
                 logger.log(Level.WARNING, "Could not renew lease " + name, e);
                 held = false;
             }
-            heldUntilNanos = held ? start + ttl.toNanos() : 0;
+            synchronized (this) {
+                // stop() may have run while the renewal was in the database; it must stay not held
+                held = held && !stopped;
+                heldUntilNanos = held ? start + ttl.toNanos() : 0;
+            }
             if (held) {
                 try {
                     whileHeld.run();
@@ -200,8 +215,10 @@ public final class Lease {
          * Call from onDisable before {@link DbExecutor#shutdown}.
          */
         public void stop() {
-            stopped = true;
-            heldUntilNanos = 0;
+            synchronized (this) {
+                stopped = true;
+                heldUntilNanos = 0;
+            }
             if (task != null) {
                 task.cancel();
                 task = null;

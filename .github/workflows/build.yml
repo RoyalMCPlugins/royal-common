@@ -1,19 +1,33 @@
 name: Build
 
-# Compile and test on every push/PR to main.
+# Compile and test on every push/PR to main and dev.
 on:
   push:
-    branches: [ main ]
+    branches: [ main, dev ]
     paths-ignore:
       - '**.md'
       - '.github/release/**'
   pull_request:
-    branches: [ main ]
+    branches: [ main, dev ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      # the two-server tests need a real MySQL; without ROYALCOMMON_TEST_MYSQL_URL they are skipped
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: royaltest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -27,3 +41,7 @@ jobs:
 
       - name: Build and test
         run: mvn -B verify
+        env:
+          ROYALCOMMON_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/royaltest?useSSL=false&allowPublicKeyRetrieval=true
+          ROYALCOMMON_TEST_MYSQL_USER: root
+          ROYALCOMMON_TEST_MYSQL_PASSWORD: ''

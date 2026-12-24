@@ -135,4 +135,14 @@ public final class DbExecutor {
         logger.severe(threadName + " did not finish within " + timeout.toMillis() + " ms; unfinished: " + leftOver);
         return new ShutdownReport(false, List.copyOf(leftOver));
     }
+
+    // after a shutdown that timed out: gives the interrupted item a moment to end
+    boolean awaitStopped(Duration timeout) {
+        try {
+            return executor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
 }

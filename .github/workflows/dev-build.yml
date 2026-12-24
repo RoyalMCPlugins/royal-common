@@ -1,0 +1,106 @@
+name: Dev build
+
+# Publishes a numbered dev build of the dev branch for the plugins' own dev branches to compile against:
+#   repository  https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev
+#   version     YEAR.WEEK.0-dev.N   (N is this workflow's run number; the run summary shows it)
+# It is not a release: no tag, no GitHub release, no changelog, and nothing is written to the maven
+# branch that released plugins build from. The maven-dev branch may be deleted and rebuilt at any time.
+on:
+  push:
+    branches: [ dev ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+concurrency:
+  group: dev-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  dev-build:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    services:
+      # the two-server tests need a real MySQL; without ROYALCOMMON_TEST_MYSQL_URL they are skipped
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: royaltest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Compute version
+        id: prep
+        run: |
+          set -euo pipefail
+          YEAR=$(TZ=America/Chicago date +%G)
+          WEEK=$(( 10#$(TZ=America/Chicago date +%V) ))
+          VERSION="${YEAR}.${WEEK}.0-dev.${{ github.run_number }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Dev build: $VERSION"
+
+      - name: Set pom version
+        run: mvn -B versions:set -DnewVersion=${{ steps.prep.outputs.version }} -DgenerateBackupPoms=false
+
+      - name: Build and test
+        run: mvn -B verify
+        env:
+          ROYALCOMMON_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/royaltest?useSSL=false&allowPublicKeyRetrieval=true
+          ROYALCOMMON_TEST_MYSQL_USER: root
+          ROYALCOMMON_TEST_MYSQL_PASSWORD: ''
+
+      - name: Publish to the maven-dev branch
+        run: |
+          set -euo pipefail
+          git config user.name "joogiebear"
+          git config user.email "joogiebear@protonmail.com"
+          REPO_DIR="$RUNNER_TEMP/maven-dev"
+          if git ls-remote --exit-code --heads origin maven-dev >/dev/null; then
+            git fetch origin maven-dev
+            git worktree add -B maven-dev "$REPO_DIR" origin/maven-dev
+          else
+            git worktree add --orphan -b maven-dev "$REPO_DIR"
+          fi
+          # a re-run keeps its run number, and a published version never changes
+          if [ -d "$REPO_DIR/com/github/joogiebear/royal-common/${{ steps.prep.outputs.version }}" ]; then
+            echo "::error::${{ steps.prep.outputs.version }} is already published; start a new run instead of a re-run."
+            exit 1
+          fi
+          mvn -B deploy -DskipTests -DaltDeploymentRepository=local::file://"$REPO_DIR"
+          cd "$REPO_DIR"
+          git add -A
+          git commit -m "chore(dev): publish ${{ steps.prep.outputs.version }}"
+          git push origin maven-dev
+
+      - name: Summary
+        run: |
+          {
+            echo "### Dev build ${{ steps.prep.outputs.version }}"
+            echo
+            echo "Repository: \`https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev\`"
+            echo
+            echo "Version: \`${{ steps.prep.outputs.version }}\`"
+            echo
+            echo "Commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
