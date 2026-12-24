@@ -18,12 +18,14 @@ public final class VaultEconomy {
 
     /** Money taken by {@link #take}, remembering which economy it came from. */
     public static final class Charge {
+        private final Plugin plugin;
         private final Object economy;
         private final OfflinePlayer player;
         private final double amount;
         private boolean refunded;
 
-        private Charge(Object economy, OfflinePlayer player, double amount) {
+        private Charge(Plugin plugin, Object economy, OfflinePlayer player, double amount) {
+            this.plugin = plugin;
             this.economy = economy;
             this.player = player;
             this.amount = amount;
@@ -35,7 +37,8 @@ public final class VaultEconomy {
 
         /**
          * Pays the money back to the economy it was taken from, even if Vault's provider has changed since.
-         * Pays at most once.
+         * Pays at most once. A refusal is logged as SEVERE with the player and amount, because the player is
+         * then out of pocket and staff have to put it right; calling again retries.
          *
          * @return false when the economy refused the deposit or this charge was already refunded
          */
@@ -44,6 +47,11 @@ public final class VaultEconomy {
                 return false;
             }
             refunded = Vault.deposit(economy, player, amount);
+            if (!refunded) {
+                plugin.getLogger().severe("Could not refund " + amount + " to " + player.getName() + " ("
+                        + player.getUniqueId() + "): the economy '" + Vault.name(economy) + "' refused the deposit."
+                        + " The player is owed this amount.");
+            }
             return refunded;
         }
     }
@@ -92,13 +100,26 @@ public final class VaultEconomy {
      */
     public Charge take(OfflinePlayer player, double amount) {
         Object current = current();
-        return current != null && Vault.withdraw(current, player, amount) ? new Charge(current, player, amount) : null;
+        return current != null && Vault.withdraw(current, player, amount) ? new Charge(plugin, current, player, amount) : null;
     }
 
     /** Digits the economy keeps after the decimal point, or -1 when it does not round or there is none. */
     public int fractionalDigits() {
         Object current = current();
         return current == null ? -1 : Vault.fractionalDigits(current);
+    }
+
+    /**
+     * The amount rounded half-up to the digits the economy keeps, so a price worked out with decimals is charged
+     * and shown the same way everywhere on a whole-number currency. Unchanged when the economy does not round
+     * or there is none.
+     */
+    public double round(double amount) {
+        int digits = fractionalDigits();
+        if (digits < 0 || !Double.isFinite(amount)) {
+            return amount;
+        }
+        return java.math.BigDecimal.valueOf(amount).setScale(digits, java.math.RoundingMode.HALF_UP).doubleValue();
     }
 
     /**

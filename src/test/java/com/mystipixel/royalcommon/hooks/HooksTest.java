@@ -130,6 +130,34 @@ class HooksTest {
     }
 
     @Test
+    void aConfirmedSaveCompletesWhenSkyblockSaysTheRowIsWritten() throws Exception {
+        SkyblockSave save = new SkyblockSave(other(SkyblockApi.class.getName()));
+        installed = fakePlugin();
+        assertTrue(save.canConfirm());
+
+        java.util.concurrent.CompletableFuture<Boolean> written = save.saveNowAsync(UUID.randomUUID());
+        assertFalse(written.isDone(), "escrow must be kept until the write lands");
+        SkyblockApi.pending.complete(true);
+        assertTrue(written.get());
+
+        java.util.concurrent.CompletableFuture<Boolean> failed = save.saveNowAsync(UUID.randomUUID());
+        SkyblockApi.pending.completeExceptionally(new IllegalStateException("boom"));
+        assertFalse(failed.get(), "never exceptional, and never true on a failure");
+    }
+
+    @Test
+    void anOlderSkyblockSavesButCannotConfirm() throws Exception {
+        com.mystipixel.royalcommon.hooks.fake.OldSkyblockApi.SAVED.clear();
+        SkyblockSave save = new SkyblockSave(other(com.mystipixel.royalcommon.hooks.fake.OldSkyblockApi.class.getName()));
+        installed = fakePlugin();
+        assertTrue(save.isActive());
+        assertFalse(save.canConfirm());
+        UUID alice = UUID.randomUUID();
+        assertFalse(save.saveNowAsync(alice).get(), "the save was started, but nothing says when it landed");
+        assertEquals(List.of(alice), com.mystipixel.royalcommon.hooks.fake.OldSkyblockApi.SAVED);
+    }
+
+    @Test
     void readsMayorMultipliers() {
         MayorsModifiers mayors = new MayorsModifiers(other(Modifiers.class.getName()));
         installed = fakePlugin();

@@ -4,7 +4,10 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 /**
@@ -24,8 +27,11 @@ public final class SkyblockSave {
     static final String METHOD = "savePlayerNow";
 
     private final OtherPlugin skyblock;
+    static final String ASYNC_METHOD = "savePlayerNowAsync";
+
     private Class<?> resolvedIn;
     private Method save;
+    private Method saveAsync;
 
     public SkyblockSave(Logger logger) {
         this(new OtherPlugin(PLUGIN, API_CLASS, logger));
@@ -58,6 +64,59 @@ public final class SkyblockSave {
         }
     }
 
+    /**
+     * Saves the player's inventory for good and says when that is done, for escrow: keep your own record of
+     * what moved until this completes with true, and only then drop it.
+     *
+     * <ul>
+     *   <li>RoyalSkyblock with {@code savePlayerNowAsync}: completes on the main thread with true once a profile
+     *       row holding the player's state as of this call is written, false when that failed or the player has
+     *       no loaded profile.</li>
+     *   <li>An older RoyalSkyblock: starts {@code savePlayerNow} and completes with false, because it cannot
+     *       say when the write landed.</li>
+     *   <li>No RoyalSkyblock: writes the vanilla player file with {@code Player.saveData()} and completes with
+     *       true, or false when the player is offline.</li>
+     * </ul>
+     *
+     * Never completes exceptionally. Call on the main thread right after the inventory change.
+     */
+    public synchronized CompletableFuture<Boolean> saveNowAsync(UUID player) {
+        Method sync = method();
+        if (skyblock.plugin() == null) {
+            Player online = Bukkit.getPlayer(player);
+            if (online == null) {
+                return CompletableFuture.completedFuture(false);
+            }
+            try {
+                online.saveData();
+                return CompletableFuture.completedFuture(true);
+            } catch (RuntimeException e) {
+                skyblock.warnOnce("Could not save the player file of " + online.getName(), e);
+                return CompletableFuture.completedFuture(false);
+            }
+        }
+        if (saveAsync != null) {
+            try {
+                if (saveAsync.invoke(null, player) instanceof CompletableFuture<?> pending) {
+                    return pending.handle((done, failure) -> failure == null && Boolean.TRUE.equals(done));
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                skyblock.warnOnce("Could not call RoyalSkyblockApi." + ASYNC_METHOD + "; a profile save was not confirmed", e);
+            }
+            return CompletableFuture.completedFuture(false);
+        }
+        if (sync != null) {
+            saveNow(player);
+        }
+        return CompletableFuture.completedFuture(false);
+    }
+
+    /** Whether {@link #saveNowAsync} can confirm a write: RoyalSkyblock is absent, or new enough to tell. */
+    public synchronized boolean canConfirm() {
+        method();
+        return skyblock.plugin() == null || saveAsync != null;
+    }
+
     /** Whether the next call will reach RoyalSkyblock. */
     public synchronized boolean isActive() {
         return method() != null;
@@ -68,11 +127,21 @@ public final class SkyblockSave {
         if (api == null) {
             resolvedIn = null;
             save = null;
+            saveAsync = null;
             return null;
         }
         if (api != resolvedIn) {
             resolvedIn = api;
             save = null;
+            saveAsync = null;
+            try {
+                Method found = api.getMethod(ASYNC_METHOD, UUID.class);
+                if (Modifier.isStatic(found.getModifiers()) && CompletableFuture.class.isAssignableFrom(found.getReturnType())) {
+                    saveAsync = found;
+                }
+            } catch (NoSuchMethodException | LinkageError older) {
+                // a RoyalSkyblock from before confirmed saves
+            }
             try {
                 Method found = api.getMethod(METHOD, UUID.class);
                 if (Modifier.isStatic(found.getModifiers())) {
