@@ -29,7 +29,7 @@ import org.bukkit.plugin.Plugin;
  * }</pre>
  *
  * A tick that is cancelled before it runs, as an eco plugin's reload does, is scheduled again within about a
- * second, so results are late then but never stuck.
+ * second, so while the plugin is enabled its results can be late but do not get stuck.
  *
  * <p>A task that throws is logged and the rest still run. Work that is still running in the database when
  * {@code finish} gives up can commit afterwards with nobody left to hand its result to; that is logged as SEVERE
@@ -53,7 +53,7 @@ public final class MainQueue implements MainThread {
     private static final Duration STOP_GRACE = Duration.ofSeconds(2);
 
     /**
-     * @param nextTick schedules a runnable on the main thread; it may do nothing, and then {@link #drain} or
+     * @param nextTick schedules a runnable on the main thread; called from any thread. It may do nothing, and then {@link #drain} or
      *                 {@link #finish} runs the queue
      */
     public MainQueue(Consumer<Runnable> nextTick, Logger logger) {
