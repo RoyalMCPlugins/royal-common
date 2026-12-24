@@ -114,10 +114,9 @@ jobs:
           git add pom.xml CHANGELOG.md
           git commit -m "chore(release): ${{ steps.prep.outputs.version }}"
           git tag "${{ steps.prep.outputs.version }}"
-          git push origin HEAD:${{ github.ref_name }}
-          git push origin "${{ steps.prep.outputs.version }}"
+          # not pushed yet: "Push everything" below sends it together with the published jar
 
-      - name: Publish to the maven branch
+      - name: Add the version to the maven branch
         if: steps.prep.outputs.release == 'true'
         run: |
           set -euo pipefail
@@ -133,7 +132,16 @@ jobs:
           cd "$REPO_DIR"
           git add -A
           git commit -m "chore(release): publish ${{ steps.prep.outputs.version }}"
-          git push origin maven
+
+      # One atomic push: either the bump, the tag and the published jar all land, or none do and a plain
+      # re-run starts over. Pushed one by one, a failure in between left a tag plugins could not fetch.
+      - name: Push everything
+        if: steps.prep.outputs.release == 'true'
+        run: |
+          git push --atomic origin \
+            "HEAD:refs/heads/${{ github.ref_name }}" \
+            "refs/tags/${{ steps.prep.outputs.version }}" \
+            refs/heads/maven:refs/heads/maven
 
       - name: GitHub Release
         if: steps.prep.outputs.release == 'true'
