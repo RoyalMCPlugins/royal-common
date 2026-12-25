@@ -17,12 +17,18 @@ import org.bukkit.configuration.ConfigurationSection;
  *     database: royalbank
  *     username: root
  *     password: ""
- *     properties: "useSSL=false"
+ *     properties: "useSSL=false&allowPublicKeyRetrieval=true"
  *     pool-size: 10
  *     lock-wait-seconds: 10
  * </pre>
  */
 public final class DatabaseSettings {
+
+    /**
+     * Without {@code allowPublicKeyRetrieval} a fresh MySQL 8 or newer turns away a user made the normal way
+     * (caching_sha2_password) when the connection is not encrypted.
+     */
+    public static final String DEFAULT_MYSQL_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
 
     public static final class Builder {
         private final ConfigurationSection storage;
@@ -31,7 +37,8 @@ public final class DatabaseSettings {
         private String sqliteSynchronous = "FULL";
         private int sqlitePoolSize = 1;
         private String mysqlDatabase = "minecraft";
-        private String mysqlProperties = "useSSL=false";
+        private String mysqlProperties = DEFAULT_MYSQL_PROPERTIES;
+        private String oldMysqlProperties;
         private int mysqlPoolSize = 10;
         private int mysqlMinPoolSize = 1;
 
@@ -82,6 +89,15 @@ public final class DatabaseSettings {
         /** The JDBC URL properties used when {@code mysql.properties} is absent. */
         public Builder mysqlProperties(String mysqlProperties) {
             this.mysqlProperties = mysqlProperties;
+            return this;
+        }
+
+        /**
+         * The {@code mysql.properties} line an older version of the plugin shipped. A config that still has exactly
+         * this line gets the current default instead, in memory only; any other value is the admin's and stays.
+         */
+        public Builder oldMysqlProperties(String oldMysqlProperties) {
+            this.oldMysqlProperties = oldMysqlProperties;
             return this;
         }
 
@@ -136,7 +152,8 @@ public final class DatabaseSettings {
         this.database = string(mysql, "database", builder.mysqlDatabase);
         this.username = string(mysql, "username", "root");
         this.password = string(mysql, "password", "");
-        this.properties = string(mysql, "properties", builder.mysqlProperties);
+        String written = string(mysql, "properties", builder.mysqlProperties);
+        this.properties = written.equals(builder.oldMysqlProperties) ? builder.mysqlProperties : written;
         this.poolSize = Math.max(builder.mysqlMinPoolSize, integer(mysql, "pool-size", builder.mysqlPoolSize));
         this.lockWaitSeconds = clamp(integer(mysql, "lock-wait-seconds", 10), 1, 3600);
     }
