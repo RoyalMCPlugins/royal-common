@@ -6,9 +6,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.mystipixel.royalitems.FormattedItemService;
+import io.papermc.paper.persistence.PersistentDataContainerView;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.RegisteredServiceProvider;
@@ -55,6 +58,19 @@ class RoyalItemsCheckTest {
     }
 
     @Test
+    void anEntryThatOnlyBorrowsTheMaterialIsNotPlainWhileFormattingIsOff() {
+        FormattedItemService service = royalItems();
+        ItemStack coal = stack("coal");
+        ItemStack superCoal = stack("super_coal");
+        service.plain.add(coal);
+        service.plain.add(superCoal);
+        assertTrue(check.isPlain(coal));
+        assertFalse(check.isPlain(superCoal));
+        service.dressed = superCoal;    // formatting on, and natural coal is dressed as super_coal
+        assertTrue(check.isPlain(superCoal));
+    }
+
+    @Test
     void aFailingAnswerFallsBackToTheComparison() {
         FormattedItemService service = royalItems();
         service.broken = true;
@@ -81,10 +97,18 @@ class RoyalItemsCheckTest {
 
     // a stack with a name and lore, not similar to a fresh one
     private static ItemStack stack() {
+        return stack(null);
+    }
+
+    private static ItemStack stack(String itemId) {
         Material type = mock(Material.class);
+        when(type.name()).thenReturn("COAL");
+        PersistentDataContainerView data = mock(PersistentDataContainerView.class);
+        when(data.get(new NamespacedKey("royalitems", "item_id"), PersistentDataType.STRING)).thenReturn(itemId);
         ItemStack stack = mock(ItemStack.class);
         when(stack.getType()).thenReturn(type);
         when(stack.hasItemMeta()).thenReturn(true);
+        when(stack.getPersistentDataContainer()).thenReturn(data);
         return stack;
     }
 }

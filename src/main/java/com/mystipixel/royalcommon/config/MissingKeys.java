@@ -67,6 +67,7 @@ public final class MissingKeys {
     /**
      * Settings that are never added, nor anything below them. For a setting whose shipped value is not what the
      * plugin does when it is missing: writing it into the file would change a running server.
+     * Each path must be on lines of its own in the shipped file, not inside a {@code {a: 1, b: 2}} line.
      */
     public MissingKeys leaveOut(String... paths) {
         leaveOut.addAll(List.of(paths));

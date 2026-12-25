@@ -193,6 +193,18 @@ class MissingKeysTest {
     }
 
     @Test
+    void aSectionWithNothingLeftIsLeftOutWithoutHoldingUpItsNeighbours() throws Exception {
+        jar.put("config.yml", "fee: 1\na:\n  # about b\n  b:\n    c: 1\n  d: 2\n");
+        Files.writeString(dir.resolve("config.yml"), "fee: 3\n");
+        ConfigFile config = ConfigFile.of(dir.toFile(), "config.yml",
+                name -> new ByteArrayInputStream(jar.get(name).getBytes(StandardCharsets.UTF_8)),
+                Logger.getLogger("MissingKeysTest")).build();
+        config.load();
+        assertEquals(List.of("a", "a.d"), MissingKeys.in(config).leaveOut("a.b.c").apply().keys());
+        assertEquals("fee: 3\na:\n  d: 2\n", onDisk());
+    }
+
+    @Test
     void applyAndLogSaysWhetherTheFileChanged() throws Exception {
         assertTrue(MissingKeys.in(load("fee: 250\n")).applyAndLog());
         assertFalse(MissingKeys.in(load(onDisk())).applyAndLog());
