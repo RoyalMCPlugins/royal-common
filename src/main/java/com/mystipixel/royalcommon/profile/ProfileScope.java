@@ -54,8 +54,8 @@ import org.bukkit.plugin.Plugin;
  * }, db.mainThread());
  * }</pre>
  *
- * <p>A plugin that lets the owner choose another profile plugin's placeholder asks that first, and this only when
- * none is set up: without RoyalSkyblock the answer here is always "per player".
+ * <p>A plugin that lets the owner choose another profile plugin's placeholder still asks here first. The placeholder
+ * counts only when the answer is {@link ProfileAnswer.Mode#PER_PLAYER}; with RoyalSkyblock it is not used.
  *
  * <p>With {@link Builder#rows} it also moves rows: old per-player data to a profile when RoyalSkyblock is added,
  * and a coop member's things when they leave. Create one per plugin start and keep it over the plugin's own
