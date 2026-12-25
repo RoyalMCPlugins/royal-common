@@ -59,11 +59,30 @@ final class YamlInsert {
         this.shippedRoot = compose(unix) instanceof MappingNode root && isBlock(root) ? root : null;
         this.shippedValues = values(parse(unix));
         this.closed = closed;
-        this.never = never;
+        this.never = new HashSet<>(never);
+        if (shippedRoot != null) {
+            addEmptied(shippedRoot, "");
+        }
         this.eol = own.contains("\r\n") ? "\r\n" : "\n";
         this.text = withLastNewline(own, eol);
         this.root = compose(text);
         this.values = values(parse(own));
+    }
+
+    // a section of which nothing is to be added is not added either
+    private boolean addEmptied(MappingNode section, String path) {
+        boolean emptied = !section.getValue().isEmpty();
+        for (NodeTuple tuple : section.getValue()) {
+            String full = path.isEmpty() ? key(tuple) : path + "." + key(tuple);
+            if (!never.contains(full) && !(tuple.getValueNode() instanceof MappingNode child && isBlock(child)
+                    && addEmptied(child, full))) {
+                emptied = false;
+            }
+        }
+        if (emptied && !path.isEmpty()) {
+            never.add(path);
+        }
+        return emptied;
     }
 
     // a new line can only go below a finished one, and it makes a block scalar's end mark mean one thing
@@ -172,12 +191,10 @@ final class YamlInsert {
     private boolean tryInsert(List<NodeTuple> tuples, int index, String parent, String full) {
         Map<String, Object> expected = new LinkedHashMap<>(values);
         List<String> keys = new ArrayList<>();
-        int cut = 0;
         for (Map.Entry<String, Object> entry : shippedValues.entrySet()) {
             String path = entry.getKey();
             if (path.equals(full) || path.startsWith(full + ".")) {
                 if (atOrUnder(path, never)) {
-                    cut++;
                     continue;
                 }
                 expected.put(path, entry.getValue());
@@ -187,9 +204,6 @@ final class YamlInsert {
         if (keys.isEmpty()) {
             // nothing to add for a key without a value; Bukkit renames a key such as "off", which is left out
             return tuples.get(index).getValueNode().getTag().equals(Tag.NULL);
-        }
-        if (cut > 0 && keys.size() == 1) {
-            return true;   // a section with nothing left in it
         }
         for (int dot = full.lastIndexOf('.'); dot > 0; dot = full.lastIndexOf('.', dot - 1)) {
             // "a.b: 1" on one line brings the section a with it

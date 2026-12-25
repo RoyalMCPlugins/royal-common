@@ -103,6 +103,21 @@ class DatabaseTest {
     }
 
     @Test
+    void onlyTheLineAnOlderVersionShippedIsReadAsTheNewDefault() throws Exception {
+        assertEquals("useSSL=false&allowPublicKeyRetrieval=true", properties("type: mysql\n"));
+        assertEquals("useSSL=false&allowPublicKeyRetrieval=true", properties("mysql: {properties: 'useSSL=false'}\n"));
+        for (String own : new String[]{"", "useSSL=true", "useSSL=false&serverTimezone=UTC"}) {
+            assertEquals(own, properties("mysql: {properties: '" + own + "'}\n"), "the admin's own line stays");
+        }
+        assertEquals("useSSL=false", DatabaseSettings.from(yaml("mysql: {properties: 'useSSL=false'}\n"))
+                .build().properties, "a plugin that never shipped the short line leaves it alone");
+    }
+
+    private static String properties(String storage) throws Exception {
+        return DatabaseSettings.from(yaml(storage)).oldMysqlProperties("useSSL=false").build().properties;
+    }
+
+    @Test
     void anUnknownTypeIsAnErrorNotSqlite() throws Exception {
         DatabaseSettings settings = DatabaseSettings.from(yaml("type: postgres\n")).build();
         SQLException error = assertThrows(SQLException.class, () -> Database.open(settings, dir.toFile(), LOGGER));

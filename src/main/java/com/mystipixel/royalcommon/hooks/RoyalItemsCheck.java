@@ -3,11 +3,13 @@ package com.mystipixel.royalcommon.hooks;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
 /**
@@ -24,8 +26,11 @@ public final class RoyalItemsCheck {
     static final String PLUGIN = "RoyalItems";
     static final String SERVICE_CLASS = "com.mystipixel.royalitems.FormattedItemService";
 
+    private static final NamespacedKey ITEM_ID = new NamespacedKey("royalitems", "item_id");
+
     private Object service;
     private Method formatIfSupported;
+    private Method isPlain;     // null on a RoyalItems older than 2026.52
     private volatile Set<String> ignored = Set.of();
 
     /**
@@ -36,7 +41,11 @@ public final class RoyalItemsCheck {
         ignored = Set.copyOf(namespaces);
     }
 
-    /** A vanilla item with nothing added, or exactly what RoyalItems makes of that material. */
+    /**
+     * A vanilla item with nothing added but, at most, what RoyalItems wrote on it. RoyalItems itself is asked, so
+     * a stack dressed before its config changed, or before it was switched off with {@code enabled: false}, still
+     * counts. Without RoyalItems nothing can tell its text from any other, and only an untouched stack does.
+     */
     public boolean isPlain(ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
             return false;
@@ -45,8 +54,37 @@ public final class RoyalItemsCheck {
         if (isUntouched(stack)) {
             return true;
         }
+        Boolean answer = askRoyalItems(stack);
+        if (answer != null) {
+            return answer && isStandardDress(stack);
+        }
         ItemStack dressed = dress(new ItemStack(stack.getType()));
         return dressed.hasItemMeta() && stack.isSimilar(dressed);
+    }
+
+    // RoyalItems lets an entry of its own borrow a material (super_coal on COAL). That one is only the plain
+    // item where plain coal is dressed as it too, which it is not while formatting is off.
+    private boolean isStandardDress(ItemStack stack) {
+        String id = itemId(stack);
+        return id == null || id.equals(stack.getType().name().toLowerCase(Locale.ROOT))
+                || id.equals(itemId(dress(new ItemStack(stack.getType()))));
+    }
+
+    private static String itemId(ItemStack stack) {
+        return stack.hasItemMeta()
+                ? stack.getPersistentDataContainer().get(ITEM_ID, PersistentDataType.STRING) : null;
+    }
+
+    // null when it can't answer
+    private Boolean askRoyalItems(ItemStack stack) {
+        if (!resolve() || isPlain == null) {
+            return null;
+        }
+        try {
+            return isPlain.invoke(service, stack) instanceof Boolean plain ? plain : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            return null;
+        }
     }
 
     /** The stack as RoyalItems dresses it, or the stack itself when RoyalItems is absent or leaves it alone. */
@@ -104,12 +142,21 @@ public final class RoyalItemsCheck {
             }
             if (found != service) {
                 formatIfSupported = type.getMethod("formatIfSupported", ItemStack.class);
+                isPlain = plainCheck(type);
                 service = found;
             }
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             service = null;
             return false;
+        }
+    }
+
+    private static Method plainCheck(Class<?> type) {
+        try {
+            return type.getMethod("isPlain", ItemStack.class);
+        } catch (NoSuchMethodException older) {
+            return null;
         }
     }
 }
