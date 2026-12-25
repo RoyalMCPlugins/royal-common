@@ -1,3 +1,18 @@
+## 2026.52.1 - 2026-12-25
+
+For plugin developers: this is the shared library inside the Royal plugins. Servers don't install it.
+
+### Features
+- `Colors.legacy` turns `&` codes and `&#RRGGBB` colours into a legacy string for chat and menu titles.
+- `MissingKeys.leaveOut` names settings that are never added to an existing file. Use it for a setting whose shipped value is not what the plugin does without it.
+- `MissingKeys.applyAndLog` adds the missing settings, logs the result and never throws.
+- `DatabaseSettings.oldMysqlProperties` names the `mysql.properties` line your plugin used to ship. A config that still has exactly that line uses the current default, in memory only.
+- `Database.lockWaitSql` gives the row lock limit to plugins that open their own MySQL pool.
+
+### Fixes
+- The default MySQL properties now include `allowPublicKeyRetrieval=true`, so a login on a new MySQL 8 server works without extra settings.
+- `RoyalItemsCheck.isPlain` asks RoyalItems itself. Items it dressed still count as plain after its config changed or while it is switched off. This needs RoyalItems 2026.52.0 or newer.
+
 ## 2026.52.0 - 2026-12-24
 
 For plugin developers: this is the shared library inside the Royal plugins. Servers don't install it.
