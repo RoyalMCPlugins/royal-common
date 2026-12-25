@@ -1,6 +1,7 @@
 package com.mystipixel.royalcommon.hooks;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,10 @@ import org.bukkit.inventory.ItemStack;
  * thrown. The methods that newer EconGuard versions added return false when the installed one lacks them, so
  * a caller can fall back to an older kind of report. Questions answer the permissive way when EconGuard cannot
  * be asked.
+ *
+ * <p>Every report also exists with two profiles at the end: the RoyalSkyblock profile the money or items were on,
+ * and the other side's. Pass what the plugin knows ({@code ProfileKey.scope()} of a per-profile key) and null for
+ * the rest; never guess. An EconGuard from before those fields gets the same report without them.
  */
 public final class EconGuardReporter {
 
@@ -39,7 +44,7 @@ public final class EconGuardReporter {
 
     private final OtherPlugin econGuard;
     private Class<?> resolvedIn;
-    // method name -> the method, or null when this EconGuard does not have it
+    // method name and number of parameters -> the method, or null when this EconGuard does not have it
     private final Map<String, Method> methods = new HashMap<>();
 
     public EconGuardReporter(Logger logger) {
@@ -72,10 +77,26 @@ public final class EconGuardReporter {
                 counterparty, counterpartyName, item, note);
     }
 
+    /** As above, with the profile the money was on and the other player's. */
+    public boolean record(UUID player, String playerName, String source, String action, double amount,
+                          boolean incoming, double balanceAfter, UUID counterparty, String counterpartyName,
+                          String item, String note, String profile, String counterpartyProfile) {
+        return callWithProfiles("record", RECORD, profile, counterpartyProfile, player, playerName, source, action,
+                amount, incoming, balanceAfter, counterparty, counterpartyName, item, note);
+    }
+
     /** Items that went from one player to another. False when this EconGuard predates item transfers. */
     public boolean recordItems(UUID from, String fromName, UUID to, String toName, String source,
                                List<ItemStack> items, String description, String note) {
         return call("recordItems", RECORD_ITEMS, from, fromName, to, toName, source, items, description, note);
+    }
+
+    /** As above, with the giver's and the receiver's profile. */
+    public boolean recordItems(UUID from, String fromName, UUID to, String toName, String source,
+                               List<ItemStack> items, String description, String note, String fromProfile,
+                               String toProfile) {
+        return callWithProfiles("recordItems", RECORD_ITEMS, fromProfile, toProfile, from, fromName, to, toName, source,
+                items, description, note);
     }
 
     /** A whole exchange in one report. False when this EconGuard does not value items. */
@@ -86,6 +107,15 @@ public final class EconGuardReporter {
                 secondPaid, firstGave, firstText, secondGave, secondText, note);
     }
 
+    /** As above, with both players' profiles. */
+    public boolean recordTrade(UUID first, String firstName, UUID second, String secondName, String source,
+                               double firstPaid, double secondPaid, List<ItemStack> firstGave, String firstText,
+                               List<ItemStack> secondGave, String secondText, String note, String firstProfile,
+                               String secondProfile) {
+        return callWithProfiles("recordTrade", RECORD_TRADE, firstProfile, secondProfile, first, firstName, second,
+                secondName, source, firstPaid, secondPaid, firstGave, firstText, secondGave, secondText, note);
+    }
+
     /** What a buyer got for what they paid. False when this EconGuard does not weigh sales. */
     public boolean recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
                                   double paid, List<ItemStack> items, String description) {
@@ -93,11 +123,27 @@ public final class EconGuardReporter {
                 description);
     }
 
+    /** As above, with the buyer's and the seller's profile. */
+    public boolean recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
+                                  double paid, List<ItemStack> items, String description, String buyerProfile,
+                                  String sellerProfile) {
+        return callWithProfiles("recordPurchase", RECORD_PURCHASE, buyerProfile, sellerProfile, buyer, buyerName, seller,
+                sellerName, source, paid, items, description);
+    }
+
     /** A seller's income and the items it paid for. False when this EconGuard lacks it. */
     public boolean recordSaleIncome(UUID seller, String sellerName, String source, String action, double amount,
                                     UUID buyer, String buyerName, String item, List<ItemStack> sold) {
         return call("recordSaleIncome", RECORD_SALE_INCOME, seller, sellerName, source, action, amount, buyer,
                 buyerName, item, sold);
+    }
+
+    /** As above, with the seller's and the buyer's profile. */
+    public boolean recordSaleIncome(UUID seller, String sellerName, String source, String action, double amount,
+                                    UUID buyer, String buyerName, String item, List<ItemStack> sold,
+                                    String sellerProfile, String buyerProfile) {
+        return callWithProfiles("recordSaleIncome", RECORD_SALE_INCOME, sellerProfile, buyerProfile, seller, sellerName,
+                source, action, amount, buyer, buyerName, item, sold);
     }
 
     /** False only when EconGuard says this player's trades are blocked. True when it cannot be asked. */
@@ -128,6 +174,23 @@ public final class EconGuardReporter {
             cut--;
         }
         return text.substring(0, cut) + "...";
+    }
+
+    // the same method with two more strings at the end, or without them where EconGuard has no such method
+    private boolean callWithProfiles(String name, Class<?>[] signature, String profile, String otherProfile,
+                                     Object... args) {
+        if (profile != null || otherProfile != null) {
+            Class<?>[] longer = Arrays.copyOf(signature, signature.length + 2);
+            longer[signature.length] = String.class;
+            longer[signature.length + 1] = String.class;
+            if (method(name, longer) != null) {
+                Object[] all = Arrays.copyOf(args, args.length + 2);
+                all[args.length] = profile;
+                all[args.length + 1] = otherProfile;
+                return call(name, longer, all);
+            }
+        }
+        return call(name, signature, args);
     }
 
     private boolean call(String name, Class<?>[] signature, Object... args) {
@@ -170,15 +233,16 @@ public final class EconGuardReporter {
             resolvedIn = api;
             methods.clear();
         }
-        if (!methods.containsKey(name)) {
+        String id = name + "/" + signature.length;
+        if (!methods.containsKey(id)) {
             Method found = null;
             try {
                 found = api.getMethod(name, signature);
             } catch (NoSuchMethodException | LinkageError older) {
                 // this EconGuard predates the method
             }
-            methods.put(name, found);
+            methods.put(id, found);
         }
-        return methods.get(name);
+        return methods.get(id);
     }
 }

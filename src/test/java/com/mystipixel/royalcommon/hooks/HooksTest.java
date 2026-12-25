@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mystipixel.royalcommon.hooks.fake.Guard;
 import com.mystipixel.royalcommon.hooks.fake.Modifiers;
+import com.mystipixel.royalcommon.hooks.fake.ProfileGuard;
 import com.mystipixel.royalcommon.hooks.fake.SkyblockApi;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -171,6 +172,29 @@ class HooksTest {
         assertEquals(2.0, MayorsModifiers.clamp(5.0, 0.5, 2.0));
         assertEquals(1.0, MayorsModifiers.clamp(Double.NaN, 0.5, 2.0));
         assertEquals(1.0, MayorsModifiers.clamp(-3, 0.5, 2.0));
+    }
+
+    @Test
+    void sendsProfilesToAnEconGuardThatKnowsThem() {
+        UUID alice = UUID.randomUUID();
+        installed = fakePlugin();
+        EconGuardReporter older = new EconGuardReporter(other(Guard.class.getName()));
+        assertTrue(older.record(alice, "Alice", "bank", "deposit", 50, false, 950, null, null, null, null, "p1", null));
+        assertFalse(older.recordPurchase(alice, "Alice", null, null, "auction", 10, List.of(), null, "p1", "p2"));
+        assertEquals(List.of("Alice bank/deposit -50.0"), Guard.LEDGER);
+
+        Guard.LEDGER.clear();
+        EconGuardReporter guard = new EconGuardReporter(other(ProfileGuard.class.getName()));
+        assertTrue(guard.record(alice, "Alice", "bank", "deposit", 50, false, 950, null, null, null, null, "p1", null));
+        assertTrue(guard.record(alice, "Alice", "bank", "deposit", 50, false, 950, null, null, null, null, null, null));
+        assertTrue(guard.recordItems(alice, "Alice", null, "Bob", "trade", List.of(), "x", null, "p1", "p2"));
+        assertTrue(guard.recordTrade(alice, "Alice", null, "Bob", "trade", 0, 0, List.of(), null, List.of(), null, null,
+                "p1", "p2"));
+        assertTrue(guard.recordPurchase(alice, "Alice", null, "Bob", "auction", 10, List.of(), null, "p1", "p2"));
+        assertTrue(guard.recordSaleIncome(alice, "Alice", "auction", "sale", 10, null, "Bob", "x", List.of(), "p1", "p2"));
+        assertEquals(List.of("record p1 null", "record", "items p1 p2", "trade p1 p2", "purchase p1 p2", "sale p1 p2"),
+                Guard.LEDGER);
+        assertTrue(warnings.isEmpty(), warnings.toString());
     }
 
     @Test
