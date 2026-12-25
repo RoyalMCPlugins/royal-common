@@ -41,6 +41,22 @@ class MySqlProfileScopeTest extends ProfileScopeTest {
         assertFalse(logged("SEVERE"));
     }
 
+    @Test
+    void whatPlayersStoreWhileItWaitsDoesNotLeaveOldDataToStaff() throws Exception {
+        put(ann, WORD, 5);
+        PretendSkyblock skyblock = new PretendSkyblock();
+        Server server = new Server("sky", skyblock);
+        server.firstWait = Duration.ofMinutes(5);
+        server.start();
+        UUID solo = skyblock.create(ann, "solo");
+        server.join(ann, solo);
+        put(bob, UUID.randomUUID(), 1);
+        TestDb.exec(tx, "UPDATE test_profile_state SET changed_at = 0 WHERE name = 'created'");
+        skyblock.quit(ann);
+        server.join(ann, solo);
+        assertEquals(5, amount(ann, solo));
+    }
+
     @Override
     void assertBackup(long total) throws Exception {
         assertEquals(total, TestDb.queryLong(tx, "SELECT SUM(qty) FROM amounts_before_profiles"));

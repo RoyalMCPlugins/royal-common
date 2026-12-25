@@ -593,6 +593,22 @@ class ProfileScopeTest {
     }
 
     @Test
+    void aPluginThatIsStillSavingIsAskedAgainWithoutAnError() throws Exception {
+        put(ann, WORD, 5);
+        Server server = new Server("a", new PretendSkyblock()).start();
+        server.rows.notYet = true;
+        UUID solo = server.skyblock.create(ann, "solo");
+        server.join(ann, solo);
+        assertClosed(Reason.OLD_DATA_MOVING, server.now(ann));
+        server.skyblock.quit(ann);
+        assertEquals(Outcome.BUSY, server.get(server.scope.moveOldData(ann)));
+        assertFalse(logged("SEVERE"), log.toString());
+        server.rows.notYet = false;
+        server.join(ann, solo);
+        assertEquals(5, amount(ann, solo));
+    }
+
+    @Test
     void skyblockNotAnsweringKeepsItClosed() throws Exception {
         put(ann, WORD, 5);
         Server server = new Server("a", new PretendSkyblock()).start();

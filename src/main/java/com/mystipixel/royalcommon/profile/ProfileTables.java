@@ -146,13 +146,14 @@ final class ProfileTables {
             return decided;
         }
         // the insert makes two servers that start together take turns
-        putIfAbsent(tx, MODE);
+        boolean first = putIfAbsent(tx, MODE);
         String mode = value(tx, MODE);
         if (!mode.isEmpty()) {
             return mode;
         }
         String why = null;
-        if (rows.anyProfileRows(tx.connection())) {
+        // only the first time: while it is too early to decide, players without old data use their profiles already
+        if (first && rows.anyProfileRows(tx.connection())) {
             why = "there is data of profiles already";
         } else if (otherServerWithoutSkyblock(tx)) {
             why = "a server without RoyalSkyblock used this database in the last " + OTHER_SERVER_WINDOW.toDays() + " days";
@@ -471,11 +472,11 @@ final class ProfileTables {
         }
     }
 
-    private void putIfAbsent(Tx tx, String name) throws SQLException {
+    private boolean putIfAbsent(Tx tx, String name) throws SQLException {
         try (PreparedStatement insert = tx.connection().prepareStatement(tx.dialect().insertIgnore() + " INTO " + state
                 + " (name, value, changed_at) VALUES (?, '', " + tx.dialect().nowMillis() + ")")) {
             insert.setString(1, name);
-            insert.executeUpdate();
+            return insert.executeUpdate() > 0;
         }
     }
 

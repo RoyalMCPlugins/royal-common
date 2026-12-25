@@ -71,7 +71,7 @@ public final class ProfileScope {
         NOTHING_THERE,
         /** The player owns nothing but Ironman profiles, or no profile at all. Items never go onto Ironman. */
         NO_PROFILE_FOR_IT,
-        /** This player's things are being moved right now. */
+        /** This player's things are being moved or saved right now; try again in a moment. */
         BUSY,
         /** The player is on another server that uses the same database; move their things when they are not. */
         ON_ANOTHER_SERVER,
@@ -144,6 +144,7 @@ public final class ProfileScope {
     private final Set<UUID> running = new HashSet<>();
     // main thread: asked for while notes were running, which may just have been told to wait
     private boolean runAgain;
+    private volatile boolean movesRunning;
     private volatile long movesTriedAt;
     private volatile long moveRetryMillis = RETRY_MILLIS;
     // players staff are moving things for: closed whichever profile they are on
@@ -502,7 +503,7 @@ public final class ProfileScope {
             if (staffMoving.contains(player)) {
                 return ProfileAnswer.notNow(ProfileAnswer.Reason.PROFILE_MOVING);
             }
-            if (!moves.isEmpty() && System.currentTimeMillis() - movesTriedAt >= moveRetryMillis) {
+            if (!moves.isEmpty() && !movesRunning && System.currentTimeMillis() - movesTriedAt >= moveRetryMillis) {
                 movesTriedAt = System.currentTimeMillis();
                 mainThread.execute(this::runMoves);
             }
@@ -654,7 +655,7 @@ public final class ProfileScope {
                     case CHECK -> check(player, UUID.fromString(found.profile()), 0);
                     case MOVE -> pick(player).thenCompose(target -> target == null
                             ? done(Settled.WAITS)
-                            : db.submit("move old data of " + player + " to " + target,
+                            : submitMove("move old data of " + player + " to " + target,
                                     () -> tables.moveOld(player, target, false))
                                     .thenCompose(moved -> moved ? check(player, target, 0)
                                             // another server was first, or staff take care of it now
@@ -675,11 +676,22 @@ public final class ProfileScope {
                 throw new IllegalStateException("no profile stays long enough");
             }
             UUID next = choose(player, list);
-            return db.submit("move old data of " + player + " on to " + next, () -> {
+            return submitMove("move old data of " + player + " on to " + next, () -> {
                 tables.moveOn(player, profile.toString(), next);
-                return null;
+                return true;
             }).thenCompose(nothing -> next == null ? done(Settled.WAITS) : check(player, next, picks + 1));
         });
+    }
+
+    // a plugin that asks for more time has not failed, so the database thread must not log it as that
+    private CompletableFuture<Boolean> submitMove(String label, Callable<Boolean> work) {
+        return db.submit(label, () -> {
+            try {
+                return CompletableFuture.completedFuture(work.call());
+            } catch (ProfileRows.NotYetException later) {
+                return CompletableFuture.<Boolean>failedFuture(later);
+            }
+        }).thenCompose(answer -> answer);
     }
 
     private static <T> CompletableFuture<T> done(T value) {
@@ -765,6 +777,7 @@ public final class ProfileScope {
         if (todo.isEmpty()) {
             return;
         }
+        movesRunning = true;
         for (ProfileMoves.Note note : todo) {
             hold(note.from());
             if (note.to() != null) {
@@ -826,6 +839,8 @@ public final class ProfileScope {
                 changed.add(note.to());
             }
         }
+        movesRunning = !running.isEmpty();
+        movesTriedAt = System.currentTimeMillis();
         moveRetryMillis = result.failed() ? Math.min(moveRetryMillis * 2, MAX_MOVE_RETRY_MILLIS) : RETRY_MILLIS;
         for (ProfileMoves.Note note : result.done()) {
             listener.moved(note.from(), note.to(), note.why());
@@ -898,13 +913,14 @@ public final class ProfileScope {
         db.submit("is " + player + " on another server", () -> tables.openElsewhere(player)).thenCompose(elsewhere ->
                         elsewhere ? done(Outcome.ON_ANOTHER_SERVER) : staffMove(player))
                 .whenComplete((outcome, error) -> mainThread.execute(() -> {
-                    if (error != null) {
+                    boolean later = causedBy(error, ProfileRows.NotYetException.class);
+                    if (error != null && !later) {
                         logger.log(Level.SEVERE, "Could not move the old data of " + player, error);
                     }
                     staffMoving.remove(player);
                     working.remove(player);
                     staffMoved(player);
-                    answer.complete(error != null ? Outcome.FAILED : outcome);
+                    answer.complete(later ? Outcome.BUSY : error != null ? Outcome.FAILED : outcome);
                 }));
         return answer;
     }
@@ -913,7 +929,7 @@ public final class ProfileScope {
         return skyblock.profilesOf(player).orTimeout(ASK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .thenApply(list -> choose(player, list))
                 .thenCompose(target -> target == null ? done(Outcome.NO_PROFILE_FOR_IT)
-                        : db.submit("staff move old data of " + player + " to " + target,
+                        : submitMove("staff move old data of " + player + " to " + target,
                                 () -> tables.moveOld(player, target, true))
                                 .thenCompose(moved -> moved ? check(player, target, 0).thenApply(settled ->
                                         settled.settled() ? Outcome.MOVED : Outcome.NO_PROFILE_FOR_IT)
