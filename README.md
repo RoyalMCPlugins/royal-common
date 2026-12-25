@@ -86,8 +86,9 @@ The full API with examples is in each class's Javadoc. In short:
 - `EconGuardReporter`: reports to EconGuard and asks it about players.
 - `RoyalItemsCheck`: whether a stack is the plain vanilla item, dressed by RoyalItems or not.
 
-`com.mystipixel.royalcommon.menu` and `util`:
+`com.mystipixel.royalcommon.menu`, `text` and `util`:
 
+- `Colors`: turns `&` codes and `&#RRGGBB` colours into a legacy string for chat, menu titles and signs.
 - `ClickGuard`: ignores cancelled clicks, double-clicks and clicks that follow too fast.
 - `Players.isLive`: whether a player object is still safe to give items to after async work.
 - `Startup.fail`: disables a plugin cleanly when it cannot load its config or database.

@@ -26,6 +26,7 @@ public final class RoyalItemsCheck {
 
     private Object service;
     private Method formatIfSupported;
+    private Method isPlain;     // null on a RoyalItems older than 2026.52
     private volatile Set<String> ignored = Set.of();
 
     /**
@@ -36,7 +37,11 @@ public final class RoyalItemsCheck {
         ignored = Set.copyOf(namespaces);
     }
 
-    /** A vanilla item with nothing added, or exactly what RoyalItems makes of that material. */
+    /**
+     * A vanilla item with nothing added but, at most, what RoyalItems wrote on it. RoyalItems itself is asked, so
+     * a stack dressed before its config changed, or before it was switched off with {@code enabled: false}, still
+     * counts. Without RoyalItems nothing can tell its text from any other, and only an untouched stack does.
+     */
     public boolean isPlain(ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
             return false;
@@ -45,8 +50,24 @@ public final class RoyalItemsCheck {
         if (isUntouched(stack)) {
             return true;
         }
+        Boolean answer = askRoyalItems(stack);
+        if (answer != null) {
+            return answer;
+        }
         ItemStack dressed = dress(new ItemStack(stack.getType()));
         return dressed.hasItemMeta() && stack.isSimilar(dressed);
+    }
+
+    // null when it can't answer
+    private Boolean askRoyalItems(ItemStack stack) {
+        if (!resolve() || isPlain == null) {
+            return null;
+        }
+        try {
+            return isPlain.invoke(service, stack) instanceof Boolean plain ? plain : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            return null;
+        }
     }
 
     /** The stack as RoyalItems dresses it, or the stack itself when RoyalItems is absent or leaves it alone. */
@@ -104,12 +125,21 @@ public final class RoyalItemsCheck {
             }
             if (found != service) {
                 formatIfSupported = type.getMethod("formatIfSupported", ItemStack.class);
+                isPlain = plainCheck(type);
                 service = found;
             }
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             service = null;
             return false;
+        }
+    }
+
+    private static Method plainCheck(Class<?> type) {
+        try {
+            return type.getMethod("isPlain", ItemStack.class);
+        } catch (NoSuchMethodException older) {
+            return null;
         }
     }
 }

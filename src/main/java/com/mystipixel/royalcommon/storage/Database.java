@@ -97,9 +97,17 @@ public final class Database implements AutoCloseable {
         hikari.setUsername(settings.username);
         hikari.setPassword(settings.password);
         hikari.setMaximumPoolSize(settings.poolSize);
-        // InnoDB waits 50 s for a row lock by default, and TxRunner retries a lock wait timeout
-        hikari.setConnectionInitSql("SET SESSION innodb_lock_wait_timeout = " + settings.lockWaitSeconds);
+        hikari.setConnectionInitSql(lockWaitSql(settings.lockWaitSeconds));
         return new HikariDataSource(hikari);
+    }
+
+    /**
+     * The statement every MySQL connection starts with. InnoDB waits 50 s for a row lock by default, and
+     * {@link TxRunner} retries a lock wait timeout. For a plugin that opens its own pool; {@link #open} already
+     * runs it.
+     */
+    public static String lockWaitSql(int seconds) {
+        return "SET SESSION innodb_lock_wait_timeout = " + seconds;
     }
 
     private static HikariDataSource openSqlite(DatabaseSettings settings, File dataFolder) throws SQLException {
