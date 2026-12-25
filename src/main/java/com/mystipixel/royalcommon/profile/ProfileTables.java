@@ -36,7 +36,11 @@ final class ProfileTables {
         /** There are old rows to move. */
         MOVE,
         /** The rows were moved to {@link Found#profile}, but nobody checked that it still exists. */
-        CHECK
+        CHECK,
+        /** Too early to say who moves old data; this player has none. */
+        OPEN,
+        /** Too early to say who moves old data, and this player has some. */
+        LATER
     }
 
     record Found(Look look, String profile) {
@@ -45,10 +49,17 @@ final class ProfileTables {
     static final String AUTOMATIC = "automatic";
     static final String STAFF = "staff";
     static final Duration OTHER_SERVER_WINDOW = Duration.ofDays(30);
+    /**
+     * How long after the update servers on one database wait before old data is moved by itself, so that a server
+     * without RoyalSkyblock that starts at the same time can still be noticed.
+     */
+    static final Duration FIRST_WAIT = Duration.ofMinutes(5);
 
     private static final Pattern PREFIX = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,39}");
     private static final String MODE = "old-data";
     private static final String BACKUP = "backup";
+    private static final String CREATED = "created";
+    private static final String DOUBTFUL_RUN = "ran-beside-skyblock-folder";
     private static final String PER_PLAYER_RUN = "per-player:";
     private static final int LOCK_WAIT_SECONDS = 120;
 
@@ -57,13 +68,15 @@ final class ProfileTables {
     private final String serverId;
     private final String perPlayerWord;
     private final Logger logger;
+    private final Duration firstWait;
     private final String prefix;
     private final String state;
     private final String players;
     private final String moves;
     private volatile boolean backedUp;
 
-    ProfileTables(TxRunner db, ProfileRows rows, String prefix, String serverId, String perPlayerWord, Logger logger) {
+    ProfileTables(TxRunner db, ProfileRows rows, String prefix, String serverId, String perPlayerWord, Logger logger,
+                  Duration firstWait) {
         if (prefix == null || !PREFIX.matcher(prefix).matches()) {
             throw new IllegalArgumentException("Not a table prefix of 1 to 40 letters, digits and _: " + prefix);
         }
@@ -72,6 +85,7 @@ final class ProfileTables {
         this.serverId = serverId;
         this.perPlayerWord = perPlayerWord;
         this.logger = logger;
+        this.firstWait = firstWait;
         this.prefix = prefix;
         this.state = prefix + "_profile_state";
         this.players = prefix + "_profile_players";
@@ -87,6 +101,7 @@ final class ProfileTables {
                         + " profile VARCHAR(64) NOT NULL, checked INT NOT NULL, moved_at BIGINT NOT NULL)");
                 statement.executeUpdate("CREATE TABLE IF NOT EXISTS " + moves + " (id VARCHAR(36) NOT NULL PRIMARY KEY)");
             }
+            putIfAbsent(tx, CREATED);
             return null;
         });
     }
@@ -104,9 +119,12 @@ final class ProfileTables {
     // --- who moves old data ---
 
     /** This server uses the database per player: from now on old rows can be anything, so only staff move them. */
-    void perPlayerRun() throws SQLException {
+    void perPlayerRun(boolean skyblockFolder) throws SQLException {
         db.inTransaction(tx -> {
             put(tx, PER_PLAYER_RUN + serverId, "seen");
+            if (skyblockFolder) {
+                putIfAbsent(tx, DOUBTFUL_RUN);
+            }
             if (AUTOMATIC.equals(value(tx, MODE))) {
                 staffOnly(tx, "a server without RoyalSkyblock uses this database");
             }
@@ -114,7 +132,10 @@ final class ProfileTables {
         });
     }
 
-    /** {@link #AUTOMATIC} or {@link #STAFF}; decided the first time it is asked on a server with RoyalSkyblock. */
+    /**
+     * {@link #AUTOMATIC} or {@link #STAFF}; decided the first time it is asked on a server with RoyalSkyblock. Blank
+     * while it is too early for that.
+     */
     String mode() throws SQLException {
         return db.inTransaction(this::mode);
     }
@@ -125,11 +146,7 @@ final class ProfileTables {
             return decided;
         }
         // the insert makes two servers that start together take turns
-        try (PreparedStatement insert = tx.connection().prepareStatement(tx.dialect().insertIgnore() + " INTO " + state
-                + " (name, value, changed_at) VALUES (?, '', " + tx.dialect().nowMillis() + ")")) {
-            insert.setString(1, MODE);
-            insert.executeUpdate();
-        }
+        putIfAbsent(tx, MODE);
         String mode = value(tx, MODE);
         if (!mode.isEmpty()) {
             return mode;
@@ -139,10 +156,15 @@ final class ProfileTables {
             why = "there is data of profiles already";
         } else if (otherServerWithoutSkyblock(tx)) {
             why = "a server without RoyalSkyblock used this database in the last " + OTHER_SERVER_WINDOW.toDays() + " days";
+        } else if (has(tx.connection(), DOUBTFUL_RUN)) {
+            why = "a server ran without RoyalSkyblock although it has a plugins/RoyalSkyblock folder";
         }
         if (why != null) {
             staffOnly(tx, why);
             return STAFF;
+        }
+        if (tx.dialect() == Dialect.MYSQL && youngerThan(tx, CREATED, firstWait)) {
+            return "";
         }
         put(tx, MODE, AUTOMATIC);
         return AUTOMATIC;
@@ -152,6 +174,17 @@ final class ProfileTables {
         put(tx, MODE, STAFF);
         logger.warning("Players' data from before RoyalSkyblock is not moved to their profiles by itself, because " + why
                 + ". It stays stored; staff can list and move it.");
+    }
+
+    private boolean youngerThan(Tx tx, String name, Duration age) throws SQLException {
+        try (PreparedStatement select = tx.connection().prepareStatement("SELECT 1 FROM " + state
+                + " WHERE name = ? AND changed_at > " + tx.dialect().nowMillis() + " - ?")) {
+            select.setString(1, name);
+            select.setLong(2, age.toMillis());
+            try (ResultSet row = select.executeQuery()) {
+                return row.next();
+            }
+        }
     }
 
     private boolean otherServerWithoutSkyblock(Tx tx) throws SQLException {
@@ -179,7 +212,7 @@ final class ProfileTables {
                     if (row.next()) {
                         String profile = row.getString(1);
                         boolean checked = row.getInt(2) != 0;
-                        if (old && mode.equals(AUTOMATIC)) {
+                        if (old && mode.equals(AUTOMATIC) && !rows.keepsOldRows()) {
                             staffOnly(tx, "player " + player + " has new data without a profile although theirs was moved"
                                     + " before; is there a server on this database that was not updated?");
                         }
@@ -189,6 +222,9 @@ final class ProfileTables {
             }
             if (mode.equals(STAFF)) {
                 return new Found(Look.SETTLED, "");
+            }
+            if (mode.isEmpty()) {
+                return new Found(old ? Look.LATER : Look.OPEN, "");
             }
             if (!old) {
                 // remembered as well, so that data turning up later is noticed
@@ -247,6 +283,10 @@ final class ProfileTables {
             }
             return null;
         });
+    }
+
+    boolean openElsewhere(UUID player) throws SQLException {
+        return rows.openElsewhere(player);
     }
 
     List<UUID> playersWithOldRows(int limit) throws SQLException {
@@ -428,6 +468,14 @@ final class ProfileTables {
             try (ResultSet row = select.executeQuery()) {
                 return row.next() ? row.getString(1) : "";
             }
+        }
+    }
+
+    private void putIfAbsent(Tx tx, String name) throws SQLException {
+        try (PreparedStatement insert = tx.connection().prepareStatement(tx.dialect().insertIgnore() + " INTO " + state
+                + " (name, value, changed_at) VALUES (?, '', " + tx.dialect().nowMillis() + ")")) {
+            insert.setString(1, name);
+            insert.executeUpdate();
         }
     }
 

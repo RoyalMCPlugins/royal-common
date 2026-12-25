@@ -64,6 +64,8 @@ class ProfileScopeTest {
         final List<String> heard = new ArrayList<>();
         ProfileScope scope;
         String denyWith;
+        Duration firstWait = Duration.ZERO;
+        ProfileKey failForget;
 
         Server(String name, PretendSkyblock skyblock) {
             this.skyblock = skyblock;
@@ -89,7 +91,7 @@ class ProfileScopeTest {
         }
 
         Server start() throws Exception {
-            scope = ProfileScope.builder(folder.toFile(), logger).skyblock(skyblock).mainThread(main).listener(this)
+            scope = ProfileScope.builder(folder.toFile(), logger).skyblock(skyblock).listener(this).firstWait(firstWait)
                     .perPlayerWord(WORD).rows(rows, tx, db, "test", folder.getParent().getParent().getFileName().toString())
                     .build();
             scope.start();
@@ -99,6 +101,7 @@ class ProfileScopeTest {
 
         void settle() throws Exception {
             for (int quiet = 0; quiet < 12; ) {   // more than the longest chain of database tasks
+                skyblock.settle();
                 db.submit("wait", () -> null).get();
                 quiet = main.drain() ? 0 : quiet + 1;
             }
@@ -127,6 +130,9 @@ class ProfileScopeTest {
         @Override
         public void forget(ProfileKey key) {
             heard.add("forget " + key.scope());
+            if (key.equals(failForget)) {
+                throw new IllegalStateException("made to fail");
+            }
         }
 
         @Override
@@ -140,6 +146,11 @@ class ProfileScopeTest {
         }
 
         @Override
+        public void moved(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
+            heard.add(to == null ? "deleted" : "gone " + why);
+        }
+
+        @Override
         public void beforeSwitch(Skyblock.BeforeSwitch event) {
             if (denyWith != null) {
                 event.deny(denyWith);
@@ -150,6 +161,9 @@ class ProfileScopeTest {
     static final class AmountRows implements ProfileRows {
         volatile boolean records;
         volatile boolean fail;
+        volatile boolean notYet;
+        volatile boolean copies;
+        volatile boolean elsewhere;
         volatile Runnable afterMove = () -> { };
 
         @Override
@@ -205,10 +219,15 @@ class ProfileScopeTest {
 
         @Override
         public void move(Tx tx, ProfileKey from, ProfileKey to, Why why) throws SQLException {
+            if (notYet) {
+                throw new NotYetException("still saving");
+            }
             for (long qty : read(tx.connection(), from, tx.dialect().forUpdate())) {
                 add(tx.connection(), to, qty);
             }
-            delete(tx, from);
+            if (!copies) {
+                delete(tx, from);
+            }
             if (fail) {
                 throw new SQLException("made to fail");
             }
@@ -239,6 +258,16 @@ class ProfileScopeTest {
         @Override
         public boolean recordsOnly() {
             return records;
+        }
+
+        @Override
+        public boolean keepsOldRows() {
+            return copies;
+        }
+
+        @Override
+        public boolean openElsewhere(UUID player) {
+            return elsewhere;
         }
     }
 
@@ -375,8 +404,33 @@ class ProfileScopeTest {
         server.skyblock.start();
         server.join(ann, solo);
         assertProfile(ann, solo, server.now(ann));
+        server.skyblock.stop();
+        assertClosed(Reason.SKYBLOCK_OFF, server.now(ann));
+        assertTrue(logged("SEVERE RoyalSkyblock was switched off"));
         server.skyblock.setState(Skyblock.State.ABSENT);
         assertClosed(Reason.SKYBLOCK_MISSING, server.now(ann));
+    }
+
+    @Test
+    void skyblockLoadedIntoARunningServerNeedsARestart() throws Exception {
+        put(ann, WORD, 5);
+        Server server = new Server("a", new PretendSkyblock(Skyblock.State.ABSENT)).start();
+        UUID solo = server.skyblock.create(ann, "solo");
+        server.skyblock.joinWithoutProfile(ann);
+        assertPerPlayer(ann, server.now(ann));
+        server.skyblock.start();
+        server.join(ann, solo);
+        assertClosed(Reason.RESTART_NEEDED, server.now(ann));
+        assertEquals(5, amount(ann, WORD), "the plugin may still write there");
+        assertTrue(logged("until the server is restarted"));
+    }
+
+    @Test
+    void onTheWayToAnotherServerThereIsNoProfile() throws Exception {
+        Server server = new Server("a", new PretendSkyblock()).start();
+        server.join(ann, server.skyblock.create(ann, "solo"));
+        assertTrue(server.skyblock.changeServer(ann));
+        assertClosed(Reason.PROFILE_LOADING, server.now(ann));
     }
 
     @Test
@@ -635,6 +689,46 @@ class ProfileScopeTest {
     }
 
     @Test
+    void aRunBesideASkyblockFolderLeavesOldDataToStaff() throws Exception {
+        Files.createDirectories(plugins.resolve("a/plugins/RoyalSkyblock"));
+        new Server("a", new PretendSkyblock(Skyblock.State.ABSENT)).start();
+        put(ann, WORD, 5);
+        PretendSkyblock skyblock = new PretendSkyblock();
+        UUID solo = skyblock.create(ann, "solo");
+        new Server("a", skyblock).start().join(ann, solo);
+        assertEquals(0, amount(ann, solo));
+        assertEquals(5, amount(ann, WORD));
+    }
+
+    @Test
+    void keptOldRowsAreNoSurprise() throws Exception {
+        put(ann, WORD, 5);
+        put(bob, WORD, 3);
+        Server server = new Server("a", new PretendSkyblock());
+        server.rows.copies = true;
+        server.start();
+        UUID solo = server.skyblock.create(ann, "solo");
+        server.join(ann, solo);
+        server.skyblock.quit(ann);
+        server.join(ann, solo);
+        assertEquals(5, amount(ann, solo), "copied once");
+        assertEquals(5, amount(ann, WORD));
+        UUID other = server.skyblock.create(bob, "solo");
+        server.join(bob, other);
+        assertEquals(3, amount(bob, other));
+    }
+
+    @Test
+    void staffCannotMoveThingsThatAreOpenOnAnotherServer() throws Exception {
+        put(ann, WORD, 5);
+        Server server = new Server("a", new PretendSkyblock()).start();
+        server.skyblock.create(ann, "solo");
+        server.rows.elsewhere = true;
+        assertEquals(Outcome.ON_ANOTHER_SERVER, server.get(server.scope.moveOldData(ann)));
+        assertEquals(5, amount(ann, WORD));
+    }
+
+    @Test
     void theSameServerWithoutSkyblockBeforeStillMovesByItself() throws Exception {
         put(ann, WORD, 5);
         new Server("a", new PretendSkyblock(Skyblock.State.ABSENT)).start();
@@ -717,7 +811,8 @@ class ProfileScopeTest {
         assertEquals(6, amount(ann, solo));
         assertEquals(0, amount(ann, coop));
         assertEquals(9, amount(bob, coop));
-        assertEquals(List.of("forget " + coop, "forget " + solo, "loaded " + solo), server.heard);
+        assertEquals(List.of("forget " + coop, "forget " + solo, "gone COOP_PAYOUT", "loaded " + solo),
+                server.heard);
         assertProfile(ann, solo, server.now(ann));
         assertTrue(new ProfileMovesReader(server.folder).isEmpty());
         assertEquals(0, TestDb.queryLong(tx, "SELECT COUNT(*) FROM test_profile_moves"));
@@ -740,12 +835,114 @@ class ProfileScopeTest {
         server.settle();
         assertEquals(5, amount(ann, coop));
         assertProfile(ann, solo, server.now(ann));
+        skyblock.switchTo(ann, skyblock.create(ann, "solo"));
         skyblock.delete(solo);   // must not overtake the payout that waits
         server.rows.fail = false;
         new Server("a", skyblock).start();
         assertEquals(0, amount(ann, coop));
         assertEquals(0, amount(ann, solo));
         assertTrue(new ProfileMovesReader(server.folder).isEmpty());
+    }
+
+    @Test
+    void whatWasReadBeforeAMoveIsNotTakenForNew() throws Exception {
+        Server server = new Server("a", new PretendSkyblock()).start();
+        PretendSkyblock skyblock = server.skyblock;
+        UUID coop = skyblock.create(bob, "coop");
+        UUID solo = skyblock.create(ann, "solo");
+        skyblock.addMember(coop, ann);
+        server.join(ann, solo);
+        skyblock.switchTo(ann, coop);
+        put(ann, coop, 5);
+        put(ann, solo, 1);
+        ProfileKey key = ProfileKey.of(ann, solo);
+        List<Boolean> accepted = new ArrayList<>();
+        skyblock.removeMember(coop, ann, false);
+        skyblock.forceSwitch(ann, solo);
+        server.db.submit("load", () -> amount(ann, solo))
+                .thenAcceptAsync(old -> accepted.add(server.scope.isCurrent(key)), server.db.mainThread());
+        skyblock.payOut(ann, coop);
+        server.db.submit("wait", () -> null).get();   // both are done before the next tick
+        server.settle();
+        assertEquals(List.of(false), accepted);
+        assertEquals("loaded " + solo, server.heard.getLast());
+        assertProfile(ann, solo, server.now(ann));
+    }
+
+    @Test
+    void aLaterMoveWaitsForAnEarlierOneThatFails() throws Exception {
+        Server server = new Server("a", new PretendSkyblock()).start();
+        PretendSkyblock skyblock = server.skyblock;
+        UUID coop = skyblock.create(UUID.randomUUID(), "coop");
+        UUID solo = skyblock.create(bob, "solo");
+        skyblock.addMember(coop, bob);
+        server.join(bob, coop);
+        put(ann, coop, 5);
+        put(bob, coop, 1);
+        server.rows.afterMove = () -> {
+            server.rows.afterMove = () -> { };
+            throw new IllegalStateException("made to fail once");
+        };
+        skyblock.claim(coop, ann, bob);
+        skyblock.kick(coop, bob, solo);
+        server.settle();
+        skyblock.expire(UUID.randomUUID(), ann);   // anything that makes it try again
+        server.settle();
+        assertEquals(6, amount(bob, solo));
+        assertEquals(0, amount(bob, coop));
+        assertTrue(new ProfileMovesReader(server.folder).isEmpty());
+    }
+
+    @Test
+    void nothingCanBePutWhereAMoveIsStillToTakeThingsFrom() throws Exception {
+        Server server = new Server("a", new PretendSkyblock()).start();
+        PretendSkyblock skyblock = server.skyblock;
+        UUID coop = skyblock.create(bob, "coop");
+        put(ann, coop, 5);
+        server.rows.notYet = true;
+        skyblock.claim(coop, ann, bob);
+        server.settle();
+        assertFalse(logged("SEVERE"));
+        skyblock.addMember(coop, ann);
+        server.join(ann, coop);
+        assertClosed(Reason.PROFILE_MOVING, server.now(ann));
+        server.rows.notYet = false;
+        skyblock.expire(UUID.randomUUID(), ann);
+        server.settle();
+        assertEquals(5, amount(bob, coop));
+        assertProfile(ann, coop, server.now(ann));
+        assertEquals("loaded " + coop, server.heard.getLast());
+    }
+
+    @Test
+    void anErrorInThePluginDoesNotStopAMove() throws Exception {
+        Server server = new Server("a", new PretendSkyblock()).start();
+        PretendSkyblock skyblock = server.skyblock;
+        UUID coop = skyblock.create(bob, "coop");
+        UUID solo = skyblock.create(ann, "solo");
+        server.join(ann, solo);
+        put(ann, coop, 5);
+        server.failForget = ProfileKey.of(ann, solo);
+        skyblock.payOut(ann, coop);
+        server.settle();
+        assertEquals(5, amount(ann, solo));
+        assertProfile(ann, solo, server.now(ann));
+        assertTrue(logged("ProfileListener.forget failed"));
+    }
+
+    @Test
+    void worksWithThePluginsOwnDatabaseThread() throws Exception {
+        put(ann, WORD, 5);
+        Server server = new Server("a", new PretendSkyblock());
+        java.util.concurrent.Executor own = task -> server.db.submit("own", task);
+        ProfileScope scope = ProfileScope.builder(server.folder.toFile(), server.logger).skyblock(server.skyblock)
+                .mainThread(server.main).perPlayerWord(WORD).firstWait(Duration.ZERO)
+                .rows(server.rows, tx, own, "test", "a").build();
+        scope.start();
+        UUID solo = server.skyblock.create(ann, "solo");
+        server.join(ann, solo);
+        assertProfile(ann, solo, scope.now(ann));
+        assertEquals(5, amount(ann, solo));
     }
 
     @Test
@@ -781,6 +978,7 @@ class ProfileScopeTest {
         skyblock.expire(coop, ann);
         server.settle();
         assertEquals(0, amount(ann, coop));
+        assertEquals(List.of("forget " + coop, "forget " + coop, "gone COOP_CLAIM", "forget " + coop, "deleted"), server.heard);
         skyblock.delete(coop);
         server.settle();
         assertEquals(0, amount(bob, coop));
@@ -813,6 +1011,8 @@ class ProfileScopeTest {
         skyblock.join(ann, solo);
         assertProfile(ann, solo, scope.now(ann));
         skyblock.payOut(ann, coop);
+        assertEquals(ProfileKey.of(ann, solo), scope.whereNow(ProfileKey.of(ann, coop)));
+        skyblock.quit(ann);
         skyblock.delete(solo);
         assertEquals(List.of("COOP_PAYOUT " + ann + "/" + coop + " " + ann + "/" + solo, "null " + ann + "/" + solo + " null"),
                 heard);

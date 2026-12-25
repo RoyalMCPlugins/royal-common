@@ -62,6 +62,11 @@ class RoyalSkyblockHookTest {
         }
 
         @Override
+        public void stopped() {
+            heard.add("stopped");
+        }
+
+        @Override
         public void beforeSwitch(Skyblock.BeforeSwitch event) {
             heard.add("before " + event.player() + event.from() + event.to() + event.forced());
             event.deny(denyWith);

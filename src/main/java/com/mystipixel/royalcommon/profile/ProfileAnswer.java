@@ -13,7 +13,10 @@ public record ProfileAnswer(Mode mode, ProfileKey key, Reason reason) {
         PER_PLAYER,
         /** RoyalSkyblock runs: the player's active profile. */
         PER_PROFILE,
-        /** Nothing may be shown, given, taken or saved. Never fall back to the per-player data. */
+        /**
+         * Start nothing: show, give and take nothing, and never fall back to the per-player data. What is already
+         * in memory is still written, under the key it was read with.
+         */
         NOT_NOW
     }
 
@@ -34,6 +37,8 @@ public record ProfileAnswer(Mode mode, ProfileKey key, Reason reason) {
         SKYBLOCK_TOO_OLD(false),
         /** This server used RoyalSkyblock and it is gone. */
         SKYBLOCK_MISSING(false),
+        /** RoyalSkyblock was loaded into a running server that had one set of data per player. */
+        RESTART_NEEDED(false),
         /** The file that remembers RoyalSkyblock could not be written. */
         FILE_NOT_WRITTEN(false);
 

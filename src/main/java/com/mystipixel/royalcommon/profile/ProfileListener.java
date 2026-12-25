@@ -18,7 +18,7 @@ public interface ProfileListener {
     }
 
     /**
-     * The rows under this key are about to be moved. Queue anything not saved yet on the database thread
+     * The rows under this key are about to be moved or deleted. Queue anything not saved yet on the database thread
      * now, then drop the copy in memory and close menus that show it. Until {@link #loaded} the answer for this
      * key is "not now".
      */
@@ -58,6 +58,13 @@ public interface ProfileListener {
      * former members are still owed theirs.
      */
     default void deleted(UUID profile, UUID owner, Set<UUID> formerMembers) {
+    }
+
+    /**
+     * A coop member's rows have been moved ({@code to} is null: deleted), once for each move. For a message or a
+     * log line; {@link #loaded} follows for whoever uses the data now.
+     */
+    default void moved(ProfileKey from, ProfileKey to, ProfileRows.Why why) {
     }
 
     /**

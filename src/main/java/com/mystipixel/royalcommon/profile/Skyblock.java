@@ -69,6 +69,9 @@ public interface Skyblock {
         /** Every plugin of the server has been enabled, or has failed to. */
         void serverStarted();
 
+        /** RoyalSkyblock was disabled while the server carries on. */
+        void stopped();
+
         void beforeSwitch(BeforeSwitch event);
 
         /** A profile is loaded and active: after a join ({@code from} is null) and after a switch. */

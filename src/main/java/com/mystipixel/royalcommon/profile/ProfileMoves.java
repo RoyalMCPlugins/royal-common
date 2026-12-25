@@ -5,9 +5,11 @@ import com.mystipixel.royalcommon.config.DataFile;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -30,6 +32,8 @@ final class ProfileMoves {
     private final DataFile file;
     private final List<Note> notes = new ArrayList<>();
     private volatile boolean empty = true;
+    // keys whose rows are still to be taken away
+    private volatile Set<ProfileKey> leaving = Set.of();
 
     ProfileMoves(File dataFolder) {
         this.file = DataFile.of(dataFolder, FILE_NAME);
@@ -44,7 +48,7 @@ final class ProfileMoves {
                         to == null ? null : new ProfileKey(UUID.fromString(to.toString()), text(map, "to-profile")),
                         to == null ? null : ProfileRows.Why.valueOf(text(map, "why"))));
             }
-            empty = notes.isEmpty();
+            changed();
         } catch (BadYamlException e) {
             throw new IOException(e.getMessage() + ". The previous copy is " + file.backup().getName(), e);
         } catch (IllegalArgumentException edited) {
@@ -66,6 +70,33 @@ final class ProfileMoves {
         return empty;
     }
 
+    /** Whether the rows under this key are still to be moved away or deleted. */
+    boolean leaving(ProfileKey key) {
+        return leaving.contains(key);
+    }
+
+    /** Whether a move noted earlier has to come first, because it is about the same data. */
+    synchronized boolean blocked(Note note) {
+        for (Note earlier : notes) {
+            if (earlier.equals(note)) {
+                return false;
+            }
+            if (earlier.touches(note.from()) || note.to() != null && earlier.touches(note.to())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void changed() {
+        empty = notes.isEmpty();
+        Set<ProfileKey> keys = new HashSet<>();
+        for (Note note : notes) {
+            keys.add(note.from());
+        }
+        leaving = Set.copyOf(keys);
+    }
+
     synchronized List<Note> all() {
         return List.copyOf(notes);
     }
@@ -73,13 +104,13 @@ final class ProfileMoves {
     /** Remembers the move, also when writing it to disk fails; it can still be done while the server runs. */
     synchronized void add(Note note) throws IOException {
         notes.add(note);
-        empty = false;
+        changed();
         save();
     }
 
     synchronized void done(Note note) throws IOException {
         if (notes.remove(note)) {
-            empty = notes.isEmpty();
+            changed();
             save();
         }
     }

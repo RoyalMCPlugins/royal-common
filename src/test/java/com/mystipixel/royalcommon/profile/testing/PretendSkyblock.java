@@ -13,11 +13,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
  * A RoyalSkyblock for unit tests, without a server. It keeps profiles in memory and fires the same events in the
- * same order as the real one, on the calling thread. Give it to {@code ProfileScope.builder(folder, logger)}.
+ * same order as the real one, on the calling thread. {@link #profilesOf} answers on a thread of its own, as the real
+ * one does: call {@link #settle} before looking at a result. Give it to {@code ProfileScope.builder(folder, logger)}.
  *
  * <pre>{@code
  * PretendSkyblock skyblock = new PretendSkyblock();         // RUNNING; pass State.ABSENT for a normal server
@@ -54,6 +57,11 @@ public final class PretendSkyblock implements Skyblock {
     private boolean unreadable;
     private Consumer<UUID> beforeAnswer = player -> { };
     private long clock = 1;
+    private final ExecutorService storage = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "PretendSkyblock-Storage");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public PretendSkyblock() {
         this(State.RUNNING);
@@ -74,6 +82,17 @@ public final class PretendSkyblock implements Skyblock {
     public void start() {
         setState(State.RUNNING);
         events().started();
+    }
+
+    /** Waits until every question asked so far has been answered. */
+    public void settle() {
+        CompletableFuture.runAsync(() -> { }, storage).join();
+    }
+
+    /** RoyalSkyblock is disabled while the server carries on. */
+    public void stop() {
+        setState(State.OFF);
+        events().stopped();
     }
 
     /** Every plugin has been started. */
@@ -103,6 +122,9 @@ public final class PretendSkyblock implements Skyblock {
     /** The player joins and this profile loads. */
     public void join(UUID player, UUID profile) {
         synchronized (this) {
+            if (state != State.RUNNING) {
+                throw new IllegalStateException("no profile loads while RoyalSkyblock is " + state);
+            }
             online.add(player);
             loading.remove(player);
             active.put(player, need(profile).id);
@@ -117,7 +139,10 @@ public final class PretendSkyblock implements Skyblock {
         online.add(player);
     }
 
-    /** The player asks for a switch. False when a plugin refused it; see {@link #lastDenyMessage}. */
+    /**
+     * The player asks for a switch. False when a plugin refused it, see {@link #lastDenyMessage}, or when they are on
+     * that profile already.
+     */
     public boolean switchTo(UUID player, UUID profile) {
         return switchTo(player, profile, false);
     }
@@ -129,6 +154,9 @@ public final class PretendSkyblock implements Skyblock {
 
     private boolean switchTo(UUID player, UUID profile, boolean forced) {
         UUID from = activeProfile(player);
+        if (profile.equals(from)) {
+            return false;
+        }
         PreSwitch event = new PreSwitch(player, from, need(profile).id, forced);
         events().beforeSwitch(event);
         lastDenyMessage = event.message;
@@ -147,6 +175,24 @@ public final class PretendSkyblock implements Skyblock {
     /** What the plugin that refused the last switch gave as the reason. */
     public String lastDenyMessage() {
         return lastDenyMessage;
+    }
+
+    /**
+     * The player goes to another server of the network: still here for a moment, but without a profile, and no switch
+     * is announced. Follow it with {@link #quit}. False when a plugin refused.
+     */
+    public boolean changeServer(UUID player) {
+        UUID profile = activeProfile(player);
+        PreSwitch event = new PreSwitch(player, profile, profile, false);
+        events().beforeSwitch(event);
+        lastDenyMessage = event.message;
+        if (event.denied) {
+            return false;
+        }
+        synchronized (this) {
+            loading.add(player);
+        }
+        return true;
     }
 
     public void quit(UUID player) {
@@ -172,12 +218,31 @@ public final class PretendSkyblock implements Skyblock {
         events().memberRemoved(coop, member, forfeits);
     }
 
-    /** The former member gets their things on the profile they are on now. */
+    /**
+     * An online member who is on the coop is removed from it: off the list, moved to another profile and paid out there,
+     * all in one tick as RoyalSkyblock does it.
+     */
+    public void kick(UUID coop, UUID member, UUID landing) {
+        removeMember(coop, member, false);
+        forceSwitch(member, landing);
+        payOut(member, coop);
+    }
+
+    /** The former member gets their things on the profile they are on now; never on Ironman, there they wait. */
     public void payOut(UUID player, UUID coop) {
+        String gamemode = gamemode(player);
+        if (gamemode == null || gamemode.equals(SkyblockProfile.IRONMAN)) {
+            throw new IllegalStateException("RoyalSkyblock pays out only to an active profile that is not Ironman");
+        }
         events().payout(player, coop, activeProfile(player));
     }
 
     public void claim(UUID coop, UUID formerMember, UUID claimer) {
+        synchronized (this) {
+            if (need(coop).members.contains(formerMember)) {
+                throw new IllegalStateException("still a member, so there is nothing to claim");
+            }
+        }
         events().forfeitClaimed(coop, formerMember, claimer);
     }
 
@@ -185,10 +250,16 @@ public final class PretendSkyblock implements Skyblock {
         events().forfeitExpired(coop, formerMember);
     }
 
+    /** The owner deletes a profile. Not one somebody is on: switch or {@link #kick} them first. */
     public void delete(UUID profile) {
         Profile gone;
         synchronized (this) {
             gone = need(profile);
+            for (UUID member : gone.members) {
+                if (profile.equals(activeProfile(member))) {
+                    throw new IllegalStateException("RoyalSkyblock does not delete a profile while somebody is on it");
+                }
+            }
             profiles.remove(profile);
         }
         Set<UUID> former = new HashSet<>(gone.members);
@@ -240,24 +311,28 @@ public final class PretendSkyblock implements Skyblock {
 
     @Override
     public CompletableFuture<List<SkyblockProfile>> profilesOf(UUID player) {
-        Consumer<UUID> first;
-        synchronized (this) {
-            first = beforeAnswer;
-        }
-        first.accept(player);
-        synchronized (this) {
-            if (unreadable || state != State.RUNNING) {
-                return CompletableFuture.failedFuture(new IllegalStateException("profiles can't be read"));
+        return CompletableFuture.supplyAsync(() -> {
+            Consumer<UUID> first;
+            synchronized (this) {
+                first = beforeAnswer;
             }
-            List<SkyblockProfile> list = new ArrayList<>();
-            for (Profile profile : profiles.values()) {
-                if (profile.members.contains(player)) {
-                    list.add(new SkyblockProfile(profile.id, "Profile " + profile.createdAt, profile.gamemode,
-                            profile.owner, profile.createdAt, profile.id.equals(active.get(player))));
-                }
-            }
-            return CompletableFuture.completedFuture(list);
+            first.accept(player);
+            return list(player);
+        }, storage);
+    }
+
+    private synchronized List<SkyblockProfile> list(UUID player) {
+        if (unreadable) {
+            throw new IllegalStateException("profiles can't be read");
         }
+        List<SkyblockProfile> list = new ArrayList<>();
+        for (Profile profile : state == State.RUNNING ? profiles.values() : List.<Profile>of()) {
+            if (profile.members.contains(player)) {
+                list.add(new SkyblockProfile(profile.id, "Profile " + profile.createdAt, profile.gamemode,
+                        profile.owner, profile.createdAt, profile.id.equals(active.get(player))));
+            }
+        }
+        return list;
     }
 
     @Override

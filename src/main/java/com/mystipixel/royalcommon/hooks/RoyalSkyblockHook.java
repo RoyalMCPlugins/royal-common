@@ -23,6 +23,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
@@ -228,6 +229,13 @@ public final class RoyalSkyblockHook implements Skyblock, Listener {
         if (other.getName().equals(SkyblockSave.PLUGIN)) {
             hookEvents();
             events.started();
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onDisable(PluginDisableEvent event) {
+        if (event.getPlugin().getName().equals(SkyblockSave.PLUGIN) && !Bukkit.isStopping()) {
+            events.stopped();
         }
     }
 
