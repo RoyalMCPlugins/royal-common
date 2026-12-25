@@ -182,6 +182,27 @@ class MissingKeysTest {
     }
 
     @Test
+    void settingsLeftOutAreNeverWritten() throws Exception {
+        ConfigFile config = load("fee: 250\n");
+        MissingKeys.Result result = MissingKeys.in(config).leaveOut("limits.max-price", "rewards").apply();
+        assertTrue(result.keys().contains("limits.max-listings"), result.keys().toString());
+        assertFalse(result.keys().contains("limits.max-price"));
+        assertFalse(onDisk().contains("max-price"), onDisk());
+        assertFalse(onDisk().contains("highest price"), "its comment stays out as well");
+        assertFalse(onDisk().contains("rewards"));
+    }
+
+    @Test
+    void applyAndLogSaysWhetherTheFileChanged() throws Exception {
+        assertTrue(MissingKeys.in(load("fee: 250\n")).applyAndLog());
+        assertFalse(MissingKeys.in(load(onDisk())).applyAndLog());
+        ConfigFile config = load("fee: 250\n");
+        Files.writeString(dir.resolve("config.yml"), "fee: [250\n");
+        assertFalse(MissingKeys.in(config).applyAndLog(), "broken since it was read: said in the log, not thrown");
+        assertEquals("fee: [250\n", onDisk());
+    }
+
+    @Test
     void theAdminsOwnBackupsAreLeftAlone() throws Exception {
         for (String name : List.of("old", "working", "zz", "2024")) {
             Files.writeString(dir.resolve("config.yml.bak-" + name), "mine");

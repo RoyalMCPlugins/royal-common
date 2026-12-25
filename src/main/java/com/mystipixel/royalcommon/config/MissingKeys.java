@@ -18,10 +18,7 @@ import java.util.List;
  * first.
  *
  * <pre>{@code
- * MissingKeys.Result added = MissingKeys.in(config).keepAsIs("levels", "rewards").apply();
- * if (!added.keys().isEmpty()) {
- *     getLogger().info("Added new settings to config.yml: " + added.keys() + " (backup: " + added.backup().getName() + ")");
- * }
+ * MissingKeys.in(config).keepAsIs("levels", "rewards").leaveOut("limits.strict").applyAndLog();
  * }</pre>
  *
  * Call it at startup after {@link ConfigFile#load} succeeded, never from a reload command (an admin editing
@@ -46,6 +43,7 @@ public final class MissingKeys {
 
     private final ConfigFile config;
     private final List<String> keepAsIs = new ArrayList<>();
+    private final List<String> leaveOut = new ArrayList<>();
 
     private MissingKeys(ConfigFile config) {
         this.config = config;
@@ -67,6 +65,37 @@ public final class MissingKeys {
     }
 
     /**
+     * Settings that are never added, nor anything below them. For a setting whose shipped value is not what the
+     * plugin does when it is missing: writing it into the file would change a running server.
+     */
+    public MissingKeys leaveOut(String... paths) {
+        leaveOut.addAll(List.of(paths));
+        return this;
+    }
+
+    /**
+     * {@link #apply} with the outcome in the plugin's log. Never throws: a server runs just as well without the
+     * new lines in its file.
+     *
+     * @return true when the file changed
+     */
+    public boolean applyAndLog() {
+        try {
+            Result result = apply();
+            if (result.keys().isEmpty()) {
+                return false;
+            }
+            config.logger().info("Added new settings to " + config.name() + ": " + String.join(", ", result.keys())
+                    + " (backup: " + result.backup().getName() + ").");
+            return true;
+        } catch (BadYamlException | IOException e) {
+            config.logger().warning("Could not add new settings to " + config.name() + ", so they use their"
+                    + " defaults: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * @throws BadYamlException when the file changed on disk since it was loaded and no longer parses; nothing
      *                          is written then
      * @throws IOException when the backup or the file could not be written; the file is unchanged then
@@ -78,8 +107,9 @@ public final class MissingKeys {
             return new Result(List.of(), null);
         }
         Yaml.parse(file, config.name());
-        YamlInsert insert = new YamlInsert(Files.readString(file.toPath()), shipped, keepAsIs,
-                config.sectionsWithoutDefaults());
+        List<String> never = new ArrayList<>(config.sectionsWithoutDefaults());
+        never.addAll(leaveOut);
+        YamlInsert insert = new YamlInsert(Files.readString(file.toPath()), shipped, keepAsIs, never);
         insert.run();
         if (!insert.skipped().isEmpty()) {
             config.logger().info(config.name() + ": these newer settings could not be added without rewriting your"
