@@ -684,12 +684,12 @@ public final class ProfileScope {
     }
 
     // a plugin that asks for more time has not failed, so the database thread must not log it as that
-    private CompletableFuture<Boolean> submitMove(String label, Callable<Boolean> work) {
+    private <T> CompletableFuture<T> submitMove(String label, Callable<T> work) {
         return db.submit(label, () -> {
             try {
                 return CompletableFuture.completedFuture(work.call());
             } catch (ProfileRows.NotYetException later) {
-                return CompletableFuture.<Boolean>failedFuture(later);
+                return CompletableFuture.<T>failedFuture(later);
             }
         }).thenCompose(answer -> answer);
     }
@@ -961,9 +961,12 @@ public final class ProfileScope {
         ProfileKey to = tables.old(player);
         hold(to);
         CompletableFuture<Outcome> answer = new CompletableFuture<>();
-        db.submit("hand the data of profile " + profile + " to " + player, () -> tables.handBack(player, profile))
-                .whenComplete((moved, error) -> mainThread.execute(() -> {
-                    if (error != null) {
+        submitMove("hand the data of profile " + profile + " to " + player, () -> tables.openElsewhere(player)
+                        ? Outcome.ON_ANOTHER_SERVER
+                        : tables.handBack(player, profile) ? Outcome.MOVED : Outcome.NOTHING_THERE)
+                .whenComplete((outcome, error) -> mainThread.execute(() -> {
+                    boolean later = causedBy(error, ProfileRows.NotYetException.class);
+                    if (error != null && !later) {
                         logger.log(Level.SEVERE, "Could not hand the data of profile " + profile + " to " + player, error);
                     }
                     release(to);
@@ -971,7 +974,7 @@ public final class ProfileScope {
                     if (skyblock.online().contains(player)) {
                         reload(Set.of(to));
                     }
-                    answer.complete(error != null ? Outcome.FAILED : moved ? Outcome.MOVED : Outcome.NOTHING_THERE);
+                    answer.complete(later ? Outcome.BUSY : error != null ? Outcome.FAILED : outcome);
                 }));
         return answer;
     }
