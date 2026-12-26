@@ -75,7 +75,10 @@ public final class ProfileScope {
         BUSY,
         /** The player is on another server that uses the same database; move their things when they are not. */
         ON_ANOTHER_SERVER,
-        /** RoyalSkyblock has to run for this, or for {@link ProfileScope#handBack}: has to be gone for good. */
+        /**
+         * RoyalSkyblock has to run for this. Or for {@link ProfileScope#handBack}: it has to be gone for good, and
+         * staff must have confirmed that with {@link ProfileScope#confirmRemoval}.
+         */
         NOT_NOW,
         /** See the console. */
         FAILED
@@ -948,11 +951,12 @@ public final class ProfileScope {
     }
 
     /**
-     * After RoyalSkyblock was removed for good: gives one profile's data to its player. Main thread; completes there.
-     * Needs {@link Builder#rows}.
+     * After RoyalSkyblock was removed for good: gives one profile's data to its player. {@link Outcome#NOT_NOW} until
+     * staff have confirmed the removal ({@link #confirmRemoval}), also on a server that is per player anyway. Main
+     * thread; completes there. Needs {@link Builder#rows}.
      */
     public CompletableFuture<Outcome> handBack(UUID player, UUID profile) {
-        if (!isPerPlayer()) {
+        if (!isPerPlayer() || !memory.removalConfirmed()) {
             return done(Outcome.NOT_NOW);
         }
         if (!working.add(player)) {
