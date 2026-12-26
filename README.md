@@ -135,7 +135,7 @@ Put `RoyalSkyblock` in `softdepend`. Create the scope once per start and keep it
 
 - When RoyalSkyblock is added, each player's old data goes to their oldest own profile that is not Ironman, once, after a copy of the tables was made. This happens by itself only when nobody can have mixed things up before. Otherwise staff do it: `oldData(limit)` lists the players, `moveOldData(player)` moves one.
 - When a member leaves a coop, their data follows them, goes to whoever claims it, or is deleted, as RoyalSkyblock says. Each move is on disk before the event is over and is done exactly once.
-- When RoyalSkyblock was here and is missing at a start, everything stays closed. `confirmRemoval(name)` is for a staff command: from the next start on the server is per player, for all Royal plugins. `handBack(player, profile)` then gives a player one profile's data.
+- When RoyalSkyblock was here and is missing at a start, everything stays closed. `confirmRemoval(name)` is for a staff command: from the next start on the server is per player, for all Royal plugins. `handBack(player, profile)` then gives a player one profile's data; it always needs that confirmation.
 
 `ProfileRows.move` runs in a transaction that may be repeated. Rows that are there already stay, and amounts are added up. Several servers may share the database, so save changes or check a version, never a whole copy.
 

@@ -818,6 +818,21 @@ class ProfileScopeTest {
         assertEquals(Outcome.NOTHING_THERE, without.get(without.scope.handBack(ann, solo)));
     }
 
+    @Test
+    void handingBackNeedsTheConfirmedRemoval() throws Exception {
+        UUID solo = UUID.randomUUID();
+        put(ann, solo, 5);
+        Server server = new Server("a", new PretendSkyblock(Skyblock.State.ABSENT)).start();
+        assertTrue(server.scope.isPerPlayer());
+        assertEquals(Outcome.NOT_NOW, server.get(server.scope.handBack(ann, solo)));
+        assertEquals(5, amount(ann, solo));
+        assertEquals(0, amount(ann, WORD));
+        Files.createDirectories(plugins.resolve("a").resolve("plugins"));
+        server.scope.confirmRemoval("Victor");
+        assertEquals(Outcome.MOVED, server.get(server.scope.handBack(ann, solo)));
+        assertEquals(5, amount(ann, WORD));
+    }
+
     // --- coops ---
 
     @Test

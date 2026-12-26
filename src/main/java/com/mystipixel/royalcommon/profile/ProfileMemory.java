@@ -114,7 +114,8 @@ final class ProfileMemory {
     void confirmRemoval(String by) throws IOException {
         Files.writeString(removedFile.toPath(), "RoyalSkyblock was removed from this server for good, confirmed by " + by
                 + " on " + Instant.now() + ".\nThe Royal plugins keep one set of data per player while this file"
-                + " exists. It is deleted when RoyalSkyblock runs again.\n");
+                + " exists. It is deleted when RoyalSkyblock runs again.\nCopying the plugins folder to another server?"
+                + " Leave this file out there.\n");
     }
 
     /** RoyalSkyblock runs again, so what staff confirmed no longer holds. */
