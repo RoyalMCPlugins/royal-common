@@ -10,13 +10,13 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
 
-final class TestDb {
+public final class TestDb {
 
     private TestDb() {
     }
 
     // same driver settings the plugins use (RoyalBank SqliteSettings), pool of one
-    static HikariDataSource sqlite(Path file) {
+    public static HikariDataSource sqlite(Path file) {
         return sqlite(file, 5000);
     }
 
@@ -33,7 +33,7 @@ final class TestDb {
         return new HikariDataSource(config);
     }
 
-    static HikariDataSource mysql(String url, String user, String password, int poolSize) {
+    public static HikariDataSource mysql(String url, String user, String password, int poolSize) {
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername(user);
@@ -42,14 +42,14 @@ final class TestDb {
         return new HikariDataSource(config);
     }
 
-    static void exec(TxRunner db, String sql) throws SQLException {
+    public static void exec(TxRunner db, String sql) throws SQLException {
         try (Connection connection = db.dataSource().getConnection();
              Statement statement = connection.createStatement()) {
             statement.executeUpdate(sql);
         }
     }
 
-    static long queryLong(TxRunner db, String sql) throws SQLException {
+    public static long queryLong(TxRunner db, String sql) throws SQLException {
         try (Connection connection = db.dataSource().getConnection();
              Statement statement = connection.createStatement();
              ResultSet row = statement.executeQuery(sql)) {
