@@ -1,3 +1,10 @@
+## 2026.53.0 - 2026-12-28
+
+For plugin developers: this is the shared library inside the Royal plugins. Servers don't install it.
+
+### Fixes
+- `ProfileScope` is more careful when it gives a player's old data to a profile. Coming from 2026.52.3, no code changes are needed: build your plugin against this version. Coming from an older one? Read the 2026.52.3 notes first.
+
 ## 2026.52.3 - 2026-12-27
 
 For plugin developers: this is the shared library inside the Royal plugins. Servers don't install it.
