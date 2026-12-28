@@ -1,6 +1,8 @@
 package com.mystipixel.royalcommon.hooks;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -83,6 +85,22 @@ class RoyalItemsCheckTest {
         when(untouched.hasItemMeta()).thenReturn(false);
         assertTrue(check.isPlain(untouched));
         assertFalse(check.isPlain(stack()));
+    }
+
+    @Test
+    void aMenuIconIsAlwaysACopyAndCarriesTheShownLook() {
+        ItemStack held = stack();
+        ItemStack copy = stack();
+        when(held.clone()).thenReturn(copy);
+        assertSame(copy, check.icon(held));     // no RoyalItems
+        FormattedItemService service = royalItems();
+        service.shown = stack();
+        assertSame(service.shown, check.icon(held));
+        service.shown = held;
+        assertSame(copy, check.icon(held));
+        service.broken = true;
+        assertSame(copy, check.icon(held));
+        assertNull(check.icon(null));
     }
 
     private FormattedItemService royalItems() {

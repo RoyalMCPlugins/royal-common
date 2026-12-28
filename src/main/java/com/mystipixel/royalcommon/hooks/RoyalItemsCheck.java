@@ -31,6 +31,7 @@ public final class RoyalItemsCheck {
     private Object service;
     private Method formatIfSupported;
     private Method isPlain;     // null on a RoyalItems older than 2026.52
+    private Method shown;       // null on one older than 2026.52.2
     private volatile Set<String> ignored = Set.of();
 
     /**
@@ -100,6 +101,27 @@ public final class RoyalItemsCheck {
     }
 
     /**
+     * A copy of the stack for a menu that shows it and adds lines of its own. RoyalItems can show its names and
+     * lore without storing them, and leaves out a stack that has lore: ask for this before adding any. Only put
+     * it in a menu, never hand it to a player.
+     */
+    public ItemStack icon(ItemStack stack) {
+        if (stack == null) {
+            return null;
+        }
+        if (resolve() && shown != null) {
+            try {
+                if (shown.invoke(service, stack) instanceof ItemStack seen) {
+                    return seen == stack ? stack.clone() : seen;
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                // the stack as it is
+            }
+        }
+        return stack.clone();
+    }
+
+    /**
      * The item exactly as the game hands it out. Anything on it at all makes it something else: a name, damage,
      * enchantments, plugin data, what a bundle or shulker box holds, which potion or book it is.
      */
@@ -142,7 +164,8 @@ public final class RoyalItemsCheck {
             }
             if (found != service) {
                 formatIfSupported = type.getMethod("formatIfSupported", ItemStack.class);
-                isPlain = plainCheck(type);
+                isPlain = optional(type, "isPlain");
+                shown = optional(type, "shown");
                 service = found;
             }
             return true;
@@ -152,9 +175,9 @@ public final class RoyalItemsCheck {
         }
     }
 
-    private static Method plainCheck(Class<?> type) {
+    private static Method optional(Class<?> type, String name) {
         try {
-            return type.getMethod("isPlain", ItemStack.class);
+            return type.getMethod(name, ItemStack.class);
         } catch (NoSuchMethodException older) {
             return null;
         }

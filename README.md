@@ -91,7 +91,7 @@ The full API with examples is in each class's Javadoc. In short:
 - `MayorsModifiers`: RoyalMayors perk multipliers.
 - `EconGuardReporter`: reports to EconGuard and asks it about players. Reports can name the profile on both sides.
 - `RoyalSkyblockHook`: the server's RoyalSkyblock, for `ProfileScope`.
-- `RoyalItemsCheck`: whether a stack is the plain vanilla item, dressed by RoyalItems or not.
+- `RoyalItemsCheck`: whether a stack is the plain vanilla item, dressed by RoyalItems or not. `icon` gives a menu the item as players see it.
 
 `com.mystipixel.royalcommon.menu`, `text` and `util`:
 
