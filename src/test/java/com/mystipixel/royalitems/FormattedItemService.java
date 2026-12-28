@@ -10,9 +10,17 @@ public final class FormattedItemService {
     public final Set<ItemStack> plain = new HashSet<>();
     public boolean broken;
     public ItemStack dressed;
+    public ItemStack shown;
 
     public ItemStack formatIfSupported(ItemStack stack) {
         return dressed == null ? stack : dressed;
+    }
+
+    public ItemStack shown(ItemStack stack) {
+        if (broken) {
+            throw new IllegalStateException("broken");
+        }
+        return shown;
     }
 
     public boolean isPlain(ItemStack stack) {
