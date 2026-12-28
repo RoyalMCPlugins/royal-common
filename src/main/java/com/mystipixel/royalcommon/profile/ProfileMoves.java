@@ -75,6 +75,11 @@ final class ProfileMoves {
         return leaving.contains(key);
     }
 
+    /** Whether the rows under this key are to be deleted. */
+    synchronized boolean deleting(ProfileKey key) {
+        return notes.stream().anyMatch(note -> note.to() == null && note.from().equals(key));
+    }
+
     /** Whether a move noted earlier has to come first, because it is about the same data. */
     synchronized boolean blocked(Note note) {
         for (Note earlier : notes) {

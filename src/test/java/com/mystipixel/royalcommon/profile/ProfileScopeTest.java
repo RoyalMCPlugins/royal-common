@@ -30,6 +30,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -627,16 +630,16 @@ class ProfileScopeTest {
         UUID first = server.skyblock.create(ann, "solo");
         UUID second = server.skyblock.create(ann, "solo");
         // gone between the move and the look whether it is still there; the delete comes in while the move is unchecked
-        boolean[] deleted = {false};
+        AtomicBoolean moved = new AtomicBoolean();
+        CountDownLatch deleted = new CountDownLatch(1);
         server.rows.afterMove = () -> {
-            if (!deleted[0]) {
-                deleted[0] = true;
-                server.main.execute(() -> server.skyblock.delete(first));
+            if (moved.compareAndSet(false, true)) {
+                server.main.execute(() -> deleteThen(server, first, deleted));
             }
         };
         server.skyblock.beforeAnswer(player -> {
-            if (deleted[0]) {
-                server.main.drain();
+            if (moved.get()) {
+                runOnMain(server, deleted);
             }
         });
         server.join(ann, second);
@@ -645,6 +648,51 @@ class ProfileScopeTest {
         assertEquals(0, amount(ann, WORD));
         assertProfile(ann, second, server.now(ann));
         assertTrue(new ProfileMovesReader(server.folder).isEmpty(), "the delete was done afterwards");
+    }
+
+    @Test
+    void aProfileDeletedRightAfterTheAnswerIsNoticed() throws Exception {
+        put(ann, WORD, 5);
+        Server server = new Server("a", new PretendSkyblock()).start();
+        UUID first = server.skyblock.create(ann, "solo");
+        UUID second = server.skyblock.create(ann, "solo");
+        // the answer still has the profile, and it is deleted while what follows waits for the database thread
+        AtomicBoolean moved = new AtomicBoolean();
+        AtomicBoolean asked = new AtomicBoolean();
+        CountDownLatch deleted = new CountDownLatch(1);
+        server.rows.afterMove = () -> moved.set(true);
+        server.skyblock.beforeAnswer(player -> {
+            if (moved.get() && asked.compareAndSet(false, true)) {
+                server.db.submit("keep the thread busy", () -> {
+                    server.skyblock.settle();
+                    server.main.execute(() -> deleteThen(server, first, deleted));
+                    runOnMain(server, deleted);
+                    return null;
+                });
+            }
+        });
+        server.join(ann, second);
+        assertEquals(0, deleted.getCount());
+        assertEquals(5, amount(ann, second));
+        assertEquals(0, amount(ann, first));
+        assertEquals(0, amount(ann, WORD));
+        assertProfile(ann, second, server.now(ann));
+        assertTrue(new ProfileMovesReader(server.folder).isEmpty(), "the delete was done afterwards");
+    }
+
+    static void deleteThen(Server server, UUID profile, CountDownLatch deleted) {
+        server.skyblock.delete(profile);
+        deleted.countDown();
+    }
+
+    // the test's own thread may have taken the task already, so an empty queue doesn't mean it is done
+    static void runOnMain(Server server, CountDownLatch until) {
+        server.main.drain();
+        try {
+            assertTrue(until.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** What is still noted on disk. */
