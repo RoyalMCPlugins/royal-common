@@ -669,21 +669,30 @@ public final class ProfileScope {
     // the profile may have been deleted between asking for it and moving things to it
     private CompletableFuture<Settled> check(UUID player, UUID profile, int picks) {
         return profiles(player).thenCompose(list -> {
-            if (list.stream().anyMatch(candidate -> candidate.id().equals(profile))) {
-                return db.submit("old data of " + player + " is in place", () -> {
-                    tables.checked(player);
-                    return new Settled(true, profile, false);
-                });
+            if (list.stream().noneMatch(candidate -> candidate.id().equals(profile))) {
+                return moveOn(player, profile, list, picks);
             }
-            if (picks >= MAX_PICKS) {
-                throw new IllegalStateException("no profile stays long enough");
-            }
-            UUID next = choose(player, list);
-            return submitMove("move old data of " + player + " on to " + next, () -> {
-                tables.moveOn(player, profile.toString(), next);
+            // asked on the database thread, which does the delete too: the answer may be older than the delete
+            return db.submit("old data of " + player + " is in place", () -> {
+                if (moves.deleting(ProfileKey.of(player, profile))) {
+                    return false;
+                }
+                tables.checked(player);
                 return true;
-            }).thenCompose(nothing -> next == null ? done(Settled.WAITS) : check(player, next, picks + 1));
+            }).thenCompose(there -> there ? done(new Settled(true, profile, false)) : moveOn(player, profile, list, picks));
         });
+    }
+
+    private CompletableFuture<Settled> moveOn(UUID player, UUID profile, List<SkyblockProfile> known, int picks) {
+        if (picks >= MAX_PICKS) {
+            return CompletableFuture.failedFuture(new IllegalStateException("no profile stays long enough"));
+        }
+        UUID next = choose(player, known.stream()
+                .filter(candidate -> !moves.deleting(ProfileKey.of(player, candidate.id()))).toList());
+        return submitMove("move old data of " + player + " on to " + next, () -> {
+            tables.moveOn(player, profile.toString(), next);
+            return true;
+        }).thenCompose(nothing -> next == null ? done(Settled.WAITS) : check(player, next, picks + 1));
     }
 
     // a plugin that asks for more time has not failed, so the database thread must not log it as that
